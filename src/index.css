@@ -1,76 +1,204 @@
+/* ==========================================================================
+   مركز ريحان القرآني — base styles (mobile-first, RTL, eye-comfort)
+   Tailwind (CDN) handles utilities; this file holds the base layer, the
+   Tailwind-v4-only utilities the app uses, and the mobile table-card layout.
+   ========================================================================== */
+
 :root {
-  --text: #6b6375;
-  --text-h: #08060d;
-  --bg: #fff;
-  --border: #e5e4e7;
-  --code-bg: #f4f3ec;
-  --accent: #aa3bff;
-  --accent-bg: rgba(170, 59, 255, 0.1);
-  --accent-border: rgba(170, 59, 255, 0.5);
-  --social-bg: rgba(244, 243, 236, 0.5);
-  --shadow:
-    rgba(0, 0, 0, 0.1) 0 10px 15px -3px, rgba(0, 0, 0, 0.05) 0 4px 6px -2px;
+  --page-bg: #f4f6f8;      /* soft warm off-white: no pure-white glare */
+  --card-bg: #ffffff;
+  --ink: #1e293b;          /* slate-800 */
+  --ink-soft: #475569;     /* slate-600 */
+  --line: #e2e8f0;         /* slate-200 */
+  --line-soft: #eef2f6;
+  --focus: #059669;        /* emerald-600 */
 
-  --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --heading: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --mono: ui-monospace, Consolas, monospace;
+  --font-ar: system-ui, 'Segoe UI', 'Noto Sans Arabic', 'Noto Kufi Arabic', Tahoma, Arial, sans-serif;
 
-  font: 18px/145% var(--sans);
-  letter-spacing: 0.18px;
-  color-scheme: light dark;
-  color: var(--text);
-  background: var(--bg);
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-
-  @media (max-width: 1024px) {
-    font-size: 16px;
-  }
+  color-scheme: light;
+  font-size: 16px;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --text: #9ca3af;
-    --text-h: #f3f4f6;
-    --bg: #16171d;
-    --border: #2e303a;
-    --code-bg: #1f2028;
-    --accent: #c084fc;
-    --accent-bg: rgba(192, 132, 252, 0.15);
-    --accent-border: rgba(192, 132, 252, 0.5);
-    --social-bg: rgba(47, 48, 58, 0.5);
-    --shadow:
-      rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
-  }
-
-  #social .button-icon {
-    filter: invert(1) brightness(2);
-  }
-}
-
-#root {
-  width: 1126px;
-  max-width: 100%;
-  margin: 0 auto;
-  text-align: center;
-  border-inline: 1px solid var(--border);
-  min-height: 100svh;
-  display: flex;
-  flex-direction: column;
+*,
+*::before,
+*::after {
   box-sizing: border-box;
+}
+
+/* SCROLLING: never put overflow-x: hidden on html/body. It turns body into a nested scroll
+   container, so mouse-wheel and trackpad scrolling stops working on laptops (only the scrollbar
+   drag works). Horizontal overflow is prevented with `overflow-x: clip` below, which does not
+   create a scroll container. */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  background: var(--page-bg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
 }
 
 body {
   margin: 0;
-  overflow-x: hidden;
+  min-height: 100dvh;
+  overflow-x: clip;
+  background: var(--page-bg);
+  color: var(--ink);
+  font-family: var(--font-ar);
+  line-height: 1.75;            /* Arabic needs more air than Latin */
+  letter-spacing: normal;       /* letter-spacing breaks Arabic letter joining */
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: rgba(5, 150, 105, 0.12);
 }
 
+/* Personal setting "حجم الخط: كبير لراحة العين" (إعداداتي). Everything sized in rem scales. */
+html[data-density='large'] {
+  font-size: 18px;
+}
+
+html[data-density='large'] body {
+  line-height: 1.9;
+}
+
+#root {
+  width: 100%;
+  max-width: none;
+  min-height: 100dvh;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  text-align: start;            /* right-aligned in RTL, instead of inheriting "center" */
+  overflow-x: clip;
+}
+
+/* Tailwind's font-sans is a Latin-first stack; keep Arabic-friendly fonts. */
+.font-sans {
+  font-family: var(--font-ar) !important;
+}
+
+/* Full-height screens: dvh avoids the jumpy mobile address bar (vh kept as fallback) */
+.min-h-screen {
+  min-height: 100vh !important;
+  min-height: 100dvh !important;
+}
+
+img,
+video,
+canvas {
+  max-width: 100%;
+  height: auto;
+}
+
+p,
+h1,
+h2,
+h3,
+h4,
+li,
+label,
+td,
+th,
+button {
+  overflow-wrap: break-word;
+}
+
+/* ---------- Focus: visible but calm ---------- */
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+button,
+a,
+input,
+select,
+textarea,
+label,
+summary {
+  touch-action: manipulation; /* no double-tap zoom / 300ms delay */
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ---------- Tailwind v4-only utilities used by the app (CDN serves v3) ---------- */
+.shadow-2xs {
+  box-shadow: 0 1px 1px rgba(15, 23, 42, 0.04);
+}
+
+.shadow-xs {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 1px rgba(15, 23, 42, 0.03);
+}
+
+.backdrop-blur-xs {
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
+
+.scrollbar-none {
+  scrollbar-width: none;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* ---------- Readable Arabic text sizes & contrast ---------- */
+/* Tailwind's text-xs/sm bundle a tight line-height that is too cramped for Arabic. */
+.text-xs {
+  line-height: 1.65 !important;
+}
+
+.text-sm {
+  line-height: 1.75 !important;
+}
+
+.text-\[10px\] {
+  font-size: 0.7188rem !important; /* ~11.5px */
+  line-height: 1.6 !important;
+}
+
+.text-\[11px\] {
+  font-size: 0.75rem !important;   /* 12px */
+  line-height: 1.6 !important;
+}
+
+/* slate-400 on white is ~2.6:1; slate-500 is ~4.8:1 and still reads as secondary */
+.text-slate-400 {
+  color: #64748b !important;
+}
+
+/* ==========================================================================
+   Phones (< 768px)
+   ========================================================================== */
 @media (max-width: 767px) {
+  .text-xs {
+    font-size: 0.8125rem !important; /* 13px */
+  }
+
+  .text-\[10px\],
+  .text-\[11px\] {
+    font-size: 0.75rem !important;   /* never below 12px on phones */
+  }
+
+  /* Thumb-sized targets */
   button,
   select,
-  input[type='checkbox'] {
+  summary,
+  [role='button'] {
     min-height: 44px;
   }
 
@@ -78,52 +206,207 @@ body {
     min-width: 44px;
   }
 
-  input,
-  select {
-    font-size: 16px;
+  /* >= 16px stops iOS Safari from zooming the page when a field is focused.
+     !important is required: Tailwind's text-xs / text-sm classes would win otherwise. */
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']),
+  select:not([hidden]),     /* :not([hidden]) raises specificity above Tailwind's .text-xs */
+  textarea:not([hidden]) {
+    font-size: 16px !important;
+    line-height: 1.5 !important;
+    min-height: 44px;
+  }
+
+  textarea {
+    min-height: 88px;
+  }
+
+  html[data-density='large'] input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']),
+  html[data-density='large'] select:not([hidden]),
+  html[data-density='large'] textarea:not([hidden]) {
+    font-size: 18px !important;
+  }
+
+  input[type='checkbox'],
+  input[type='radio'] {
+    width: 1.375rem;
+    height: 1.375rem;
+    min-height: 0;
+    flex-shrink: 0;
+  }
+
+  /* The whole label is the tap target for a checkbox */
+  label:has(> input[type='checkbox']),
+  label:has(> input[type='radio']) {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+
+  /* Modals: never taller than the screen, scroll inside instead of the page */
+  div[class*='fixed inset-0'][class*='justify-center'] > div {
+    max-height: calc(100dvh - 2rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 }
 
-h1,
-h2 {
-  font-family: var(--heading);
-  font-weight: 500;
-  color: var(--text-h);
-}
-
-h1 {
-  font-size: 56px;
-  letter-spacing: -1.68px;
-  margin: 32px 0;
-  @media (max-width: 1024px) {
-    font-size: 36px;
-    margin: 20px 0;
+/* ==========================================================================
+   Tables -> stacked cards on phones
+   Tables opt in with the `data-stack` attribute. App.tsx copies each column
+   heading into a `data-label` on every cell, so the card shows
+   "label: value" without duplicating markup.
+     data-stack-title="N"  -> column N becomes the card title
+     data-stack-wide="N,M" -> those columns span the full card width
+     .rt-grid              -> compact two-column cells (rankings, lists)
+     .rt-cols-3            -> three-column cells (attendance days, rubric scores)
+   Desktop / tablet keep the normal table inside its overflow-x-auto wrapper.
+   ========================================================================== */
+@media (max-width: 767px) {
+  table[data-stack] {
+    display: block;
+    width: 100%;
   }
-}
-h2 {
-  font-size: 24px;
-  line-height: 118%;
-  letter-spacing: -0.24px;
-  margin: 0 0 8px;
-  @media (max-width: 1024px) {
-    font-size: 20px;
+
+  table[data-stack] thead {
+    display: none;
   }
-}
-p {
-  margin: 0;
-}
 
-code,
-.counter {
-  font-family: var(--mono);
-  display: inline-flex;
-  border-radius: 4px;
-  color: var(--text-h);
-}
+  table[data-stack] tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 0.75rem;
+    background: transparent !important;
+  }
 
-code {
-  font-size: 15px;
-  line-height: 135%;
-  padding: 4px 8px;
-  background: var(--code-bg);
+  table[data-stack] tbody > tr {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;                          /* hairline dividers between rows */
+    background: var(--line-soft);
+    border: 1px solid var(--line) !important;
+    border-radius: 1rem;
+    overflow: hidden;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  }
+
+  table[data-stack] tbody > tr > td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-height: 3rem;
+    padding: 0.5rem 0.875rem !important;
+    background: var(--card-bg);
+    text-align: start;
+    white-space: normal !important;
+  }
+
+  table[data-stack] tbody > tr > td::before {
+    content: attr(data-label);
+    flex-shrink: 0;
+    font-size: 0.8125rem;
+    font-weight: 700;
+    color: var(--ink-soft);
+  }
+
+  table[data-stack] td[data-title] {
+    order: -1;
+    background: #f1f5f4;
+    color: #064e3b;
+    font-size: 1rem;
+    font-weight: 800;
+  }
+
+  /* Keep the "your child" highlight in the class ranking when rows become cards */
+  table[data-stack] tbody > tr.bg-amber-50 > td {
+    background: #fffbeb;
+  }
+
+  table[data-stack] tbody > tr.bg-amber-50 > td[data-title] {
+    background: #fef3c7;
+  }
+
+  table[data-stack] td[data-title]::before,
+  table[data-stack] td[data-full]::before {
+    display: none;
+  }
+
+  table[data-stack] td[data-full] {
+    justify-content: center;
+    text-align: center;
+  }
+
+  table[data-stack] td input:not([type='checkbox']):not([type='radio']) {
+    width: 100% !important;
+  }
+
+  /* Segmented prayer buttons fill the row so each choice is a big target */
+  /* every control column lines up: same width on every row */
+  table[data-stack].rt-prayer td > .inline-flex {
+    flex: 0 0 64%;
+    width: 64%;
+    gap: 0.375rem;
+  }
+
+  table[data-stack].rt-prayer td > .inline-flex > button {
+    flex: 1 1 0;
+    justify-content: center;
+    min-height: 44px;
+    font-size: 0.8125rem !important;
+  }
+
+  table[data-stack]:not(.rt-grid) td > button.w-full {
+    width: 64%;
+    flex: 0 0 64%;
+    min-height: 44px;
+    font-size: 0.8125rem !important;
+  }
+
+  /* --- compact grid variant --- */
+  table[data-stack].rt-grid tbody > tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  table[data-stack].rt-cols-3 tbody > tr {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  table[data-stack].rt-grid tbody > tr > td {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 0.125rem;
+  }
+
+  table[data-stack].rt-grid tbody > tr > td::before {
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+
+  /* Rubric scores: reserve label height so inputs line up even when a label wraps */
+  table[data-stack].rt-rubric tbody > tr > td:not([data-title]):not([data-wide]) {
+    justify-content: flex-start;
+  }
+
+  table[data-stack].rt-rubric tbody > tr > td:not([data-title]):not([data-wide])::before {
+    min-height: 3.7em;
+  }
+
+  table[data-stack].rt-grid td[data-title],
+  table[data-stack].rt-grid td[data-wide],
+  table[data-stack].rt-grid td[data-full] {
+    grid-column: 1 / -1;
+  }
+
+  table[data-stack].rt-grid td[data-wide] {
+    flex-direction: row;
+    justify-content: space-between;
+  }
+
+  table[data-stack].rt-grid td > button {
+    width: 100%;
+  }
 }

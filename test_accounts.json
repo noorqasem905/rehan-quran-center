@@ -1,0 +1,42 @@
+[
+  {
+    "role": "system_admin",
+    "role_label_ar": "مدير النظام",
+    "full_name": "مدير النظام التجريبي",
+    "username": "test.sysadmin",
+    "password": "RehanTest2026!",
+    "linked_info": "لا يوجد ارتباط بعنصر محدد"
+  },
+  {
+    "role": "center_manager",
+    "role_label_ar": "مسؤول المركز",
+    "full_name": "مسؤول المركز التجريبي",
+    "username": "test.center",
+    "password": "RehanTest2026!",
+    "linked_info": "لا يوجد ارتباط بعنصر محدد"
+  },
+  {
+    "role": "general_supervisor",
+    "role_label_ar": "المشرف العام",
+    "full_name": "المشرف العام التجريبي",
+    "username": "test.general",
+    "password": "RehanTest2026!",
+    "linked_info": "لا يوجد ارتباط بعنصر محدد"
+  },
+  {
+    "role": "class_supervisor",
+    "role_label_ar": "مشرف عادي",
+    "full_name": "المشرف التجريبي",
+    "username": "test.supervisor",
+    "password": "RehanTest2026!",
+    "linked_info": "الشعبة: قسم اختبار الحسابات"
+  },
+  {
+    "role": "parent",
+    "role_label_ar": "ولي أمر",
+    "full_name": "ولي الأمر التجريبي",
+    "username": "test.parent",
+    "password": "RehanTest2026!",
+    "linked_info": "الطالب: طالب تجريبي لاختبار ولي الأمر"
+  }
+]

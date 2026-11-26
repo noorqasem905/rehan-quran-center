@@ -1,6 +1,6 @@
 // The application is a legacy single-file UI; runtime validation remains covered by the Vite build.
 // @ts-nocheck
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef, createContext, useContext } from 'react';
 import {
   BookOpen,
   Award,
@@ -38,14 +38,18 @@ import {
   Eye,
   EyeOff,
   XCircle,
-  Bell
+  Bell,
+  Settings
 } from 'lucide-react';
 import { supabase } from './lib/supabaseClient';
 
 const ROLES = {
+  SYSTEM_ADMIN: 'system_admin',
+  CENTER_MANAGER: 'center_manager',
   GENERAL_SUPERVISOR: 'general_supervisor',
   CLASS_SUPERVISOR: 'class_supervisor',
-  IT_ADMIN: 'it_admin'
+  PARENT: 'parent',
+  IT_ADMIN: 'it_admin' // legacy name of system_admin; normalized on login
 };
 
 const ALL_WEEK_DAYS = ['السبت', 'الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة'];
@@ -110,6 +114,7 @@ function mapScheduleRow(row) {
     id: row.id,
     classId: row.class_id || row.classId,
     date: row.schedule_date || row.date,
+    dayOfWeek: row.day_of_week ?? row.weekday ?? row.dayOfWeek ?? row.day ?? null,
     startTime: row.start_time || row.startTime || '',
     endTime: row.end_time || row.endTime || '',
     tasks: Array.isArray(row.tasks) ? row.tasks : []
@@ -171,7 +176,7 @@ function PrayerTimesCards({ prayerTimes = [] }) {
   const dates = [today, getLocalDateKey(tomorrowDate)];
   const visibleTimes = dates.map(date => prayerTimes.find(item => item.date === date)).filter(Boolean);
   return (
-    <section className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs">
+    <section className="bg-white rounded-3xl border border-slate-200 p-4 md:p-6 shadow-xs">
       <div className="flex items-center gap-2 mb-4">
         <Sun className="w-5 h-5 text-amber-500" />
         <h2 className="font-black text-slate-900">مواقيت الصلاة</h2>
@@ -247,7 +252,7 @@ function AzkariView({ schedules, prayerTimes, classes, currentUser, isGeneralSup
         </div>
       )}
       {isGeneralSupervisor && (
-        <section className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-4">
+        <section className="bg-white rounded-3xl border border-slate-200 p-4 md:p-6 shadow-xs space-y-4">
           <h2 className="font-black text-slate-900">إعداد جدول الشُعبة</h2>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <select value={selectedClassId} onChange={event => setSelectedClassId(event.target.value)} className="rounded-xl border border-slate-200 px-3 py-2">
@@ -267,7 +272,7 @@ function AzkariView({ schedules, prayerTimes, classes, currentUser, isGeneralSup
           <button type="button" disabled={!selectedClassId} onClick={() => onSaveSchedule({ classId: selectedClassId, date: selectedDate, ...form })} className="rounded-xl bg-emerald-800 px-4 py-2 text-white font-black disabled:opacity-50">حفظ جدول الشُعبة</button>
         </section>
       )}
-      <section className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs">
+      <section className="bg-white rounded-3xl border border-slate-200 p-4 md:p-6 shadow-xs">
         <h2 className="font-black text-slate-900 mb-3">جدول اليوم</h2>
         {visibleClasses.length === 0 ? <p className="text-sm text-slate-500">لا توجد شُعبة مسندة لهذا المستخدم.</p> : (
           <div className="space-y-2">{displaySchedule.tasks.length ? displaySchedule.tasks.map((item, index) => <div key={`${item.title}-${index}`} className="flex items-center justify-between rounded-2xl border border-slate-100 px-4 py-3"><span className="font-bold">{item.title}</span><span className="text-xs text-emerald-700" dir="ltr">{item.startTime} - {item.endTime}</span></div>) : <p className="text-sm text-slate-500">لم تُحدد مهام لهذا اليوم.</p>}</div>
@@ -291,10 +296,10 @@ function QuranPrayerView({ prayerTimes, isGeneralSupervisor, onSavePrayerTimes }
   return (
     <div className="space-y-5">
       <div><h1 className="text-2xl font-black text-slate-900">الأذكار والقرآن ومواقيت الصلاة</h1><p className="text-sm text-slate-500">ورد يومي وأوقات الصلاة لليوم والغد</p></div>
-      {isGeneralSupervisor && <section className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-3"><h2 className="font-black">تحليل جدول مواقيت الصلاة</h2><textarea value={rawText} onChange={event => setRawText(event.target.value)} rows={4} placeholder="23/11/202605:46:0007:05:00..." className="w-full rounded-2xl border border-slate-200 p-3 text-left" dir="ltr" /><button type="button" onClick={handleParse} className="rounded-xl bg-emerald-800 px-4 py-2 text-white font-black">تحليل وحفظ جدول الصلاة</button>{parseMessage && <p className="text-sm text-emerald-700">{parseMessage}</p>}</section>}
+      {isGeneralSupervisor && <section className="bg-white rounded-3xl border border-slate-200 p-4 md:p-6 shadow-xs space-y-3"><h2 className="font-black">تحليل جدول مواقيت الصلاة</h2><textarea value={rawText} onChange={event => setRawText(event.target.value)} rows={4} placeholder="23/11/202605:46:0007:05:00..." className="w-full rounded-2xl border border-slate-200 p-3 text-left" dir="ltr" /><button type="button" onClick={handleParse} className="rounded-xl bg-emerald-800 px-4 py-2 text-white font-black">تحليل وحفظ جدول الصلاة</button>{parseMessage && <p className="text-sm text-emerald-700">{parseMessage}</p>}</section>}
       <PrayerTimesCards prayerTimes={prayerTimes} />
       <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {['أذكار الصباح والمساء', 'ورد القرآن اليومي', 'أدعية مختارة'].map((title, index) => <article key={title} className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs"><h2 className="font-black text-emerald-900">{title}</h2><p className="text-sm text-slate-600 leading-7 mt-3">{index === 0 ? 'سبحان الله وبحمده، سبحان الله العظيم.' : index === 1 ? 'اقرأ وردك اليومي بتدبر وثبات، ولو آيات يسيرة.' : 'اللهم أعنا على ذكرك وشكرك وحسن عبادتك.'}</p><div className="flex gap-2 mt-4"><button type="button" className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">تم الإنجاز ✓</button><button type="button" className="rounded-xl bg-slate-50 px-3 py-2 text-xs font-bold text-slate-600">التالي</button></div></article>)}
+        {['أذكار الصباح والمساء', 'ورد القرآن اليومي', 'أدعية مختارة'].map((title, index) => <article key={title} className="bg-white rounded-3xl border border-slate-200 p-4 md:p-6 shadow-xs"><h2 className="font-black text-emerald-900">{title}</h2><p className="text-sm text-slate-600 leading-7 mt-3">{index === 0 ? 'سبحان الله وبحمده، سبحان الله العظيم.' : index === 1 ? 'اقرأ وردك اليومي بتدبر وثبات، ولو آيات يسيرة.' : 'اللهم أعنا على ذكرك وشكرك وحسن عبادتك.'}</p><div className="flex gap-2 mt-4"><button type="button" className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">تم الإنجاز ✓</button><button type="button" className="rounded-xl bg-slate-50 px-3 py-2 text-xs font-bold text-slate-600">التالي</button></div></article>)}
       </section>
     </div>
   );
@@ -412,12 +417,1407 @@ function clampRubricValue(fieldKey: string, value: unknown): number {
   return Math.min(max, Math.max(0, Math.trunc(numericValue)));
 }
 
+// ==========================================
+// Roles & access control
+// ==========================================
+// "class_supervisor" is the stored value for the regular supervisor (مشرف عادي), so existing
+// database rows keep working. "it_admin" is the legacy name of system_admin.
+const ROLE_LABELS = {
+  [ROLES.SYSTEM_ADMIN]: 'مدير النظام',
+  [ROLES.CENTER_MANAGER]: 'مسؤول المركز',
+  [ROLES.GENERAL_SUPERVISOR]: 'المشرف العام',
+  [ROLES.CLASS_SUPERVISOR]: 'مشرف عادي',
+  [ROLES.PARENT]: 'ولي أمر'
+};
+
+// Management-level roles see every section and student. Only the two finance roles see money.
+const MANAGEMENT_ROLES = [ROLES.SYSTEM_ADMIN, ROLES.CENTER_MANAGER, ROLES.GENERAL_SUPERVISOR];
+const FINANCE_ROLES = [ROLES.SYSTEM_ADMIN, ROLES.CENTER_MANAGER];
+const PREVIEW_ROLES = [ROLES.SYSTEM_ADMIN];
+
+function normalizeRole(role) {
+  if (role === ROLES.IT_ADMIN) return ROLES.SYSTEM_ADMIN;
+  if (role === 'supervisor') return ROLES.CLASS_SUPERVISOR;
+  return role || '';
+}
+
+const isManagementRole = (role) => MANAGEMENT_ROLES.includes(normalizeRole(role));
+const canRoleViewPayments = (role) => FINANCE_ROLES.includes(normalizeRole(role));
+
+// Which roles a user may create/edit. Only the system admin manages the top-level roles.
+function getAssignableRoles(role) {
+  switch (normalizeRole(role)) {
+    case ROLES.SYSTEM_ADMIN:
+      return [ROLES.SYSTEM_ADMIN, ROLES.CENTER_MANAGER, ROLES.GENERAL_SUPERVISOR, ROLES.CLASS_SUPERVISOR];
+    case ROLES.CENTER_MANAGER:
+      return [ROLES.GENERAL_SUPERVISOR, ROLES.CLASS_SUPERVISOR];
+    case ROLES.GENERAL_SUPERVISOR:
+      return [ROLES.CLASS_SUPERVISOR];
+    default:
+      return [];
+  }
+}
+
+// Administrative accounts (system admin, center manager, general supervisor) are protected from
+// deletion, exactly like the database enforces it: change the role first, then delete.
+function canRoleDeleteSupervisor(actorRole, target) {
+  const targetRole = normalizeRole(target?.role);
+  if (isManagementRole(targetRole) || target?.roleTitle === 'المشرف العام') return false;
+  return isManagementRole(actorRole);
+}
+
+const AccessContext = createContext({
+  role: '',
+  canViewPayments: false,
+  assignableRoles: [],
+  canManageRole: () => false,
+  canDeleteSupervisor: () => false
+});
+const useAccess = () => useContext(AccessContext);
+
+// ==========================================
+// Per-user settings (إعداداتي)
+// ==========================================
+const DEFAULT_USER_SETTINGS = {
+  notificationsEnabled: true,
+  browserNotifications: true,
+  soundEnabled: true,
+  density: 'normal',          // 'normal' | 'large'
+  defaultTab: 'dashboard',
+  reminderMinutes: 0,         // 0 = at the exact time, 5, 10 (staff)
+  defaultClassId: 'all',      // staff
+  defaultChildId: '',         // parent
+  parentAlerts: { absence: true, points: true, classAverage: true }
+};
+const REMINDER_OPTIONS = [0, 5, 10];
+
+function sanitizeSettings(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const flag = (value, fallback) => (typeof value === 'boolean' ? value : fallback);
+  const text = (value, fallback, max) => (typeof value === 'string' && value ? value.slice(0, max) : fallback);
+  const alerts = source.parentAlerts && typeof source.parentAlerts === 'object' ? source.parentAlerts : {};
+  const base = DEFAULT_USER_SETTINGS;
+  return {
+    notificationsEnabled: flag(source.notificationsEnabled, base.notificationsEnabled),
+    browserNotifications: flag(source.browserNotifications, base.browserNotifications),
+    soundEnabled: flag(source.soundEnabled, base.soundEnabled),
+    density: source.density === 'large' ? 'large' : 'normal',
+    defaultTab: text(source.defaultTab, base.defaultTab, 40),
+    reminderMinutes: REMINDER_OPTIONS.includes(Number(source.reminderMinutes)) ? Number(source.reminderMinutes) : 0,
+    defaultClassId: text(source.defaultClassId, base.defaultClassId, 64),
+    defaultChildId: typeof source.defaultChildId === 'string' ? source.defaultChildId.slice(0, 64) : '',
+    parentAlerts: {
+      absence: flag(alerts.absence, true),
+      points: flag(alerts.points, true),
+      classAverage: flag(alerts.classAverage, true)
+    }
+  };
+}
+
+const settingsStorageKey = (userId) => `rehan_user_settings_${userId}`;
+
+function readLocalSettings(userId) {
+  try {
+    const raw = window.localStorage.getItem(settingsStorageKey(userId));
+    return raw ? sanitizeSettings(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalSettings(userId, settings) {
+  try {
+    window.localStorage.setItem(settingsStorageKey(userId), JSON.stringify(settings));
+  } catch {
+    /* storage can be unavailable (private mode); the server copy still applies */
+  }
+}
+
+const UserSettingsContext = createContext(DEFAULT_USER_SETTINGS);
+const useUserSettings = () => useContext(UserSettingsContext);
+
+// A management user's saved default section, if it still exists.
+function getDefaultClassFilter(defaultClassId, classes) {
+  const exists = defaultClassId && defaultClassId !== 'all'
+    && classes.some(item => String(item.id) === String(defaultClassId));
+  return exists ? [defaultClassId] : ['all'];
+}
+
+// ==========================================
+// Sound + system notifications
+// ==========================================
+let sharedAudioContext = null;
+
+function getAudioContext() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    sharedAudioContext = sharedAudioContext || new Ctx();
+    return sharedAudioContext;
+  } catch {
+    return null;
+  }
+}
+
+// Browsers only allow audio after a user gesture, so the first tap/keypress unlocks it.
+function primeAudio() {
+  const ctx = getAudioContext();
+  if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+}
+
+// Two soft sine tones at low volume: noticeable, never harsh.
+function playChime() {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    const start = ctx.currentTime;
+    [[659.25, 0], [880, 0.22]].forEach(([frequency, offset]) => {
+      const oscillator = ctx.createOscillator();
+      const gain = ctx.createGain();
+      oscillator.type = 'sine';
+      oscillator.frequency.value = frequency;
+      gain.gain.setValueAtTime(0.0001, start + offset);
+      gain.gain.exponentialRampToValueAtTime(0.12, start + offset + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + offset + 0.9);
+      oscillator.connect(gain);
+      gain.connect(ctx.destination);
+      oscillator.start(start + offset);
+      oscillator.stop(start + offset + 1);
+    });
+  } catch {
+    /* sound is optional */
+  }
+}
+
+// Installed PWAs / Android need the service worker to show notifications; desktop can use the
+// Notification constructor directly. Permission is never requested here (see the permission bar).
+async function showSystemNotification(title, options = {}) {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
+  const settings = { dir: 'rtl', lang: 'ar', icon: '/favicon.svg', badge: '/favicon.svg', ...options };
+  try {
+    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+      const registration = await navigator.serviceWorker.ready;
+      if (registration?.showNotification) {
+        await registration.showNotification(title, settings);
+        return true;
+      }
+    }
+  } catch {
+    /* fall back to the constructor */
+  }
+  try {
+    new Notification(title, settings);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ==========================================
+// Section schedule reminders (جدول الشعبة / المهام)
+// ==========================================
+// Accepts "16:00", "16:00:00" (Postgres TIME), "9:05", "16:00:00+03" and returns "HH:mm" (or '').
+function normalizeTimeString(value) {
+  if (value === null || value === undefined) return '';
+  const match = String(value).trim().match(/^(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?\s*(?:Z|[+-]\d{2}(?::?\d{2})?)?$/i);
+  if (!match) return '';
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return '';
+  return `${String(hours).padStart(2, '0')}:${match[2]}`;
+}
+
+function timeToMinutes(hhmm) {
+  if (!hhmm) return null;
+  const [hours, minutes] = hhmm.split(':').map(Number);
+  return hours * 60 + minutes;
+}
+
+// Day-of-week indices follow JavaScript / PostgreSQL EXTRACT(DOW): Sunday = 0 ... Saturday = 6.
+// Accepts 0-6 (7 = Sunday), numeric strings, Arabic names (with or without hamza/diacritics,
+// optional "يوم" prefix) and English names.
+const DAY_NAME_TO_INDEX = {
+  'الاحد': 0, 'الاثنين': 1, 'الثلاثاء': 2, 'الاربعاء': 3, 'الخميس': 4, 'الجمعة': 5, 'السبت': 6,
+  sunday: 0, sun: 0, monday: 1, mon: 1, tuesday: 2, tue: 2, wednesday: 3, wed: 3,
+  thursday: 4, thu: 4, friday: 5, fri: 5, saturday: 6, sat: 6
+};
+
+function normalizeDayOfWeek(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const asText = String(value).trim();
+  if (/^\d+$/.test(asText)) {
+    const index = Number(asText);
+    if (index > 7) return null;
+    return index === 7 ? 0 : index;
+  }
+  const key = asText
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/^يوم\s+/, '')
+    .trim();
+  return key in DAY_NAME_TO_INDEX ? DAY_NAME_TO_INDEX[key] : null;
+}
+
+// A schedule applies today if it is dated today, or (when it has no date) if its weekday matches.
+function scheduleAppliesToday(schedule, now) {
+  if (schedule.date) return String(schedule.date).slice(0, 10) === getLocalDateKey(now);
+  const weekday = normalizeDayOfWeek(schedule.dayOfWeek);
+  return weekday !== null && weekday === now.getDay();
+}
+
+const REMINDER_GRACE_MINUTES = 5; // still fire if the tab was asleep when the time arrived
+
+// Events that are due right now: from (start - reminder) until a few minutes after the start.
+// `classIds` = null means every section.
+function getDueScheduleEvents(schedules, classes, now, { classIds = null, reminderMinutes = 0 } = {}) {
+  const nowMinutes = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+  const due = [];
+  (schedules || []).forEach(schedule => {
+    if (classIds && !classIds.map(String).includes(String(schedule.classId))) return;
+    if (!scheduleAppliesToday(schedule, now)) return;
+    const className = classes.find(item => String(item.id) === String(schedule.classId))?.name || 'الشُعبة';
+    const scheduleKey = schedule.id || `${schedule.classId}-${schedule.date || schedule.dayOfWeek}`;
+
+    const candidates = [];
+    const scheduleStart = normalizeTimeString(schedule.startTime);
+    if (scheduleStart) {
+      candidates.push({
+        id: `${scheduleKey}:start:${scheduleStart}`,
+        title: 'بدء جدول الشُعبة',
+        startTime: scheduleStart,
+        silent: false
+      });
+    }
+    (schedule.tasks || []).forEach((task, index) => {
+      const taskStart = normalizeTimeString(task?.startTime);
+      if (!taskStart || !task?.title) return;
+      candidates.push({
+        id: `${scheduleKey}:task:${index}:${taskStart}`,
+        title: task.title,
+        startTime: taskStart,
+        silent: Boolean(task.silent)
+      });
+    });
+
+    candidates.forEach(candidate => {
+      const startMinutes = timeToMinutes(candidate.startTime);
+      if (nowMinutes >= startMinutes - reminderMinutes && nowMinutes < startMinutes + REMINDER_GRACE_MINUTES) {
+        const minutesLeft = Math.ceil(startMinutes - nowMinutes);
+        due.push({
+          ...candidate,
+          className,
+          classId: schedule.classId,
+          body: minutesLeft > 0
+            ? `تبدأ بعد ${minutesLeft} دقيقة (${candidate.startTime})`
+            : `حان الآن موعد البدء (${candidate.startTime})`
+        });
+      }
+    });
+  });
+  return due;
+}
+
+// Each event fires once per user per day. Only today's ids are kept, so the key never grows.
+const notifiedStorageKey = (userId) => `rehan_notified_schedules_${userId}`;
+
+function readNotified(userId, dateKey) {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(notifiedStorageKey(userId)) || '{}');
+    return new Set(Array.isArray(parsed[dateKey]) ? parsed[dateKey] : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function writeNotified(userId, dateKey, ids) {
+  try {
+    window.localStorage.setItem(notifiedStorageKey(userId), JSON.stringify({ [dateKey]: [...ids] }));
+  } catch {
+    /* ignore */
+  }
+}
+
+// Runs the check every 15 seconds (and when the tab becomes visible again, or the data changes).
+function useScheduleReminders({ enabled, userId, schedules, classes, classIds, settings, onAlert }) {
+  const latest = useRef({});
+  latest.current = { schedules, classes, classIds, settings, onAlert };
+  const checkRef = useRef(() => {});
+
+  useEffect(() => {
+    if (!enabled || !userId) return undefined;
+
+    const check = () => {
+      const current = latest.current;
+      if (!current.settings.notificationsEnabled) return;
+      const now = new Date();
+      const due = getDueScheduleEvents(current.schedules, current.classes, now, {
+        classIds: current.classIds,
+        reminderMinutes: current.settings.reminderMinutes
+      });
+      if (due.length === 0) return;
+
+      const dateKey = getLocalDateKey(now);
+      const notified = readNotified(userId, dateKey);
+      let changed = false;
+      due.forEach(event => {
+        if (notified.has(event.id)) return;
+        notified.add(event.id);
+        changed = true;
+        current.onAlert(event);
+      });
+      if (changed) writeNotified(userId, dateKey, notified);
+    };
+
+    checkRef.current = check;
+    check();
+    const timer = window.setInterval(check, 15000);
+    const handleVisibility = () => { if (!document.hidden) check(); };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [enabled, userId]);
+
+  // Re-check immediately when schedules load/change or the reminder window is edited.
+  useEffect(() => {
+    checkRef.current();
+  }, [schedules, settings.reminderMinutes, settings.notificationsEnabled]);
+}
+
+// ==========================================
+// Component: ScheduleAlertStack (in-app reminder banners)
+// ==========================================
+function ScheduleAlertStack({ alerts, onDismiss, lowered }) {
+  if (alerts.length === 0) return null;
+  return (
+    <div
+      role="alert"
+      aria-live="assertive"
+      className={`fixed ${lowered ? 'top-28' : 'top-3'} left-3 right-3 md:left-auto md:right-4 md:w-[26rem] z-[85] space-y-2`}
+    >
+      {alerts.map(alert => (
+        <div
+          key={alert.id}
+          className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-amber-950 shadow-lg"
+        >
+          <Clock className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+          <div className="min-w-0 flex-1">
+            <p className="font-black leading-7">{alert.className}: {alert.title}</p>
+            <p className="text-sm leading-6 text-amber-900">{alert.body}</p>
+            {alert.silent && <p className="text-[11px] text-amber-800">تذكير صامت</p>}
+          </div>
+          <button
+            type="button"
+            onClick={() => onDismiss(alert.id)}
+            aria-label="إغلاق التذكير"
+            className="min-h-11 min-w-11 rounded-xl text-amber-800 hover:bg-amber-100"
+          >
+            <X className="mx-auto h-4 w-4" />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ==========================================
+// Component: NotificationPermissionBar
+// ==========================================
+// Asks for browser-notification permission only after an explicit tap, never on page load.
+function NotificationPermissionBar({ onEnable, onDismiss }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-sky-200 bg-sky-50 p-4 text-sky-950">
+      <Bell className="h-5 w-5 shrink-0 text-sky-700" />
+      <p className="min-w-0 flex-1 text-sm leading-7">
+        فعّل إشعارات المتصفح لتصلك تذكيرات جدول الشُعبة حتى عندما تكون الصفحة في الخلفية.
+      </p>
+      <button type="button" onClick={onEnable} className="min-h-11 rounded-xl bg-sky-700 px-4 text-sm font-black text-white hover:bg-sky-800">
+        تفعيل
+      </button>
+      <button type="button" onClick={onDismiss} className="min-h-11 rounded-xl px-3 text-sm font-bold text-sky-800 hover:bg-sky-100">
+        لاحقاً
+      </button>
+    </div>
+  );
+}
+
+// ==========================================
+// Component: MySettingsModal (إعداداتي)
+// ==========================================
+function SettingsToggle({ label, hint, checked, onChange, disabled = false }) {
+  return (
+    <div className={`flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3 ${disabled ? 'opacity-60' : ''}`}>
+      <div className="min-w-0">
+        <p className="text-sm font-black text-slate-900">{label}</p>
+        {hint && <p className="text-xs leading-6 text-slate-500">{hint}</p>}
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        disabled={disabled}
+        onClick={() => onChange(!checked)}
+        className={`relative h-8 w-14 shrink-0 rounded-full transition-colors ${checked ? 'bg-emerald-600' : 'bg-slate-300'}`}
+      >
+        <span className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${checked ? 'right-1' : 'right-7'}`} />
+      </button>
+    </div>
+  );
+}
+
+function SettingsChoice({ options, value, onChange, label }) {
+  return (
+    <div role="radiogroup" aria-label={label} className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+      {options.map(option => (
+        <button
+          key={String(option.value)}
+          type="button"
+          role="radio"
+          aria-checked={value === option.value}
+          onClick={() => onChange(option.value)}
+          className={`min-h-11 rounded-xl border px-3 text-sm font-bold transition-colors ${
+            value === option.value
+              ? 'border-emerald-600 bg-emerald-50 text-emerald-900 ring-2 ring-emerald-500/40'
+              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function MySettingsModal({ settings, role, navItems, classes, kids, assignedClass, permission, onRequestPermission, onSave, onClose }) {
+  const [draft, setDraft] = useState(settings);
+  const isParentRole = role === ROLES.PARENT;
+  const isManagement = isManagementRole(role);
+  const update = (patch) => setDraft(previous => ({ ...previous, ...patch }));
+
+  const handleBrowserToggle = async (next) => {
+    update({ browserNotifications: next });
+    if (next && permission === 'default') await onRequestPermission();
+  };
+
+  const permissionHint = permission === 'unsupported'
+    ? 'متصفحك لا يدعم إشعارات النظام.'
+    : permission === 'denied'
+      ? 'الإشعارات محظورة من إعدادات المتصفح. فعّلها من إعدادات الموقع ثم أعد المحاولة.'
+      : permission === 'granted'
+        ? 'تم منح الإذن. ستصلك تنبيهات حتى والصفحة في الخلفية.'
+        : 'سيطلب المتصفح إذنك عند التفعيل.';
+
+  return (
+    <div className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/50 p-0 sm:items-center sm:p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="إعداداتي"
+        className="max-h-[92dvh] w-full max-w-lg space-y-5 overflow-y-auto rounded-t-3xl bg-slate-50 p-4 shadow-2xl sm:rounded-3xl md:p-6"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="flex items-center gap-2 text-lg font-black text-slate-900">
+            <Settings className="h-5 w-5 text-emerald-800" />
+            <span>إعداداتي</span>
+          </h2>
+          <button type="button" onClick={onClose} aria-label="إغلاق" className="min-h-11 min-w-11 rounded-xl text-slate-500 hover:bg-slate-200">
+            <X className="mx-auto h-5 w-5" />
+          </button>
+        </div>
+        <p className="text-xs leading-6 text-slate-500">هذه الإعدادات خاصة بحسابك وحدك ولا تؤثر على بقية المستخدمين.</p>
+
+        <section className="space-y-2">
+          <h3 className="text-sm font-black text-emerald-900">الإشعارات</h3>
+          <SettingsToggle
+            label="تفعيل الإشعارات داخل التطبيق"
+            hint="تنبيهات التذكير والتعاميم أثناء استخدامك للتطبيق."
+            checked={draft.notificationsEnabled}
+            onChange={value => update({ notificationsEnabled: value })}
+          />
+          <SettingsToggle
+            label="إشعارات المتصفح"
+            hint={permissionHint}
+            checked={draft.browserNotifications && draft.notificationsEnabled}
+            disabled={!draft.notificationsEnabled || permission === 'unsupported'}
+            onChange={handleBrowserToggle}
+          />
+          <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <SettingsToggle
+                label="صوت التنبيه"
+                hint="نغمة هادئة قصيرة عند وصول تذكير."
+                checked={draft.soundEnabled}
+                disabled={!draft.notificationsEnabled}
+                onChange={value => update({ soundEnabled: value })}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={playChime}
+              className="min-h-11 shrink-0 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
+            >
+              تجربة
+            </button>
+          </div>
+        </section>
+
+        <section className="space-y-2">
+          <h3 className="text-sm font-black text-emerald-900">المظهر والصفحة الافتتاحية</h3>
+          <SettingsChoice
+            label="حجم الخط"
+            value={draft.density}
+            onChange={value => update({ density: value })}
+            options={[{ value: 'normal', label: 'عادي' }, { value: 'large', label: 'كبير لراحة العين' }]}
+          />
+          <label className="block space-y-1">
+            <span className="text-sm font-black text-slate-900">الصفحة الافتتاحية عند فتح التطبيق</span>
+            <select
+              value={navItems.some(item => item.id === draft.defaultTab) ? draft.defaultTab : 'dashboard'}
+              onChange={event => update({ defaultTab: event.target.value })}
+              className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3"
+            >
+              {navItems.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
+          </label>
+        </section>
+
+        {!isParentRole && (
+          <section className="space-y-2">
+            <h3 className="text-sm font-black text-emerald-900">تذكيرات جدول الشُعبة</h3>
+            <SettingsChoice
+              label="توقيت التذكير"
+              value={draft.reminderMinutes}
+              onChange={value => update({ reminderMinutes: value })}
+              options={[
+                { value: 0, label: 'عند الموعد تماماً' },
+                { value: 5, label: 'قبل 5 دقائق' },
+                { value: 10, label: 'قبل 10 دقائق' }
+              ]}
+            />
+            {isManagement ? (
+              <label className="block space-y-1">
+                <span className="text-sm font-black text-slate-900">الشُعبة الافتراضية</span>
+                <select
+                  value={draft.defaultClassId}
+                  onChange={event => update({ defaultClassId: event.target.value })}
+                  className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3"
+                >
+                  <option value="all">كل الشُعب</option>
+                  {classes.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
+                <span className="block text-xs leading-6 text-slate-500">
+                  تُفتح بها صفحات الجواز والإحصاء والحضور، وتقتصر عليها تذكيرات الجدول.
+                </span>
+              </label>
+            ) : (
+              <p className="rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-700">
+                شُعبتك: <strong>{assignedClass?.name || 'غير مسندة بعد'}</strong>
+              </p>
+            )}
+          </section>
+        )}
+
+        {isParentRole && (
+          <section className="space-y-2">
+            <h3 className="text-sm font-black text-emerald-900">أبنائي والتنبيهات</h3>
+            {kids.length > 1 && (
+              <label className="block space-y-1">
+                <span className="text-sm font-black text-slate-900">الابن الذي يُفتح افتراضياً</span>
+                <select
+                  value={kids.some(kid => String(kid.id) === String(draft.defaultChildId)) ? draft.defaultChildId : String(kids[0].id)}
+                  onChange={event => update({ defaultChildId: event.target.value })}
+                  className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3"
+                >
+                  {kids.map(kid => <option key={kid.id} value={kid.id}>{kid.name}</option>)}
+                </select>
+              </label>
+            )}
+            <SettingsToggle
+              label="تنبيهات الغياب"
+              hint="إظهار تنبيه عند غياب ابنك."
+              checked={draft.parentAlerts.absence}
+              onChange={value => update({ parentAlerts: { ...draft.parentAlerts, absence: value } })}
+            />
+            <SettingsToggle
+              label="تنبيهات تراجع النقاط"
+              hint="إظهار تنبيه عند انخفاض نقاط التقييم."
+              checked={draft.parentAlerts.points}
+              onChange={value => update({ parentAlerts: { ...draft.parentAlerts, points: value } })}
+            />
+            <SettingsToggle
+              label="مقارنة بمتوسط الشُعبة"
+              hint="إظهار تنبيه إذا كان ابنك أقل من متوسط شُعبته."
+              checked={draft.parentAlerts.classAverage}
+              onChange={value => update({ parentAlerts: { ...draft.parentAlerts, classAverage: value } })}
+            />
+          </section>
+        )}
+
+        <div className="flex gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => { onSave(draft); onClose(); }}
+            className="min-h-12 flex-1 rounded-2xl bg-emerald-800 text-sm font-black text-white hover:bg-emerald-900"
+          >
+            حفظ الإعدادات
+          </button>
+          <button type="button" onClick={onClose} className="min-h-12 rounded-2xl bg-slate-200 px-5 text-sm font-bold text-slate-700 hover:bg-slate-300">
+            إلغاء
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
+// Parent role: shared helpers
+// ==========================================
+const PARENT_TABS = ['dashboard', 'passport', 'analytics'];
+// Set to true to show classmates' real names to parents in the class statistics.
+const SHOW_CLASSMATE_NAMES = false;
+const MAX_RUBRIC_PER_DAY = Object.values(RUBRIC_LIMITS).reduce((sum, value) => sum + value, 0);
+const ATTENDANCE_LABELS = {
+  present: 'حاضر',
+  absent: 'غائب',
+  excused: 'غياب بعذر',
+  late: 'متأخر'
+};
+
+function getDefaultRoleTitle(role) {
+  return ROLE_LABELS[normalizeRole(role)] || 'مشرف عادي';
+}
+
+// JS getDay(): Sunday = 0 ... Saturday = 6. ALL_WEEK_DAYS starts on Saturday.
+function getTodayArabicDay(date = new Date()) {
+  return ALL_WEEK_DAYS[(date.getDay() + 1) % 7];
+}
+
+function rubricRecordTotal(record) {
+  return Object.keys(RUBRIC_LIMITS).reduce((sum, key) => sum + (Number(record?.[key]) || 0), 0);
+}
+
+function computeStudentStats(student, activeCenterDays) {
+  let mosqueCount = 0;
+  let onTimeCount = 0;
+  let missedCount = 0;
+  let prayerPoints = 0;
+  let rubricPoints = 0;
+  const weeklyRubric = [];
+
+  (student.passport?.sections || []).forEach(section => {
+    (section.pages || []).forEach(page => {
+      if (page.type === 'prayer_tracking' && page.prayerData) {
+        page.prayerData.forEach(day => {
+          PRAYERS_LIST.forEach(prayer => {
+            if (day[prayer.key] === 1) {
+              mosqueCount++;
+              prayerPoints += 2;
+            } else if (day[prayer.key] === 2) {
+              onTimeCount++;
+              prayerPoints += 1;
+            } else if (day[prayer.key] === 3) {
+              missedCount++;
+            }
+          });
+          prayerPoints += [day.sunnah, day.adhkar, day.salawat].filter(Boolean).length;
+        });
+      }
+      if (page.type === 'supervisor_rubric' && page.records) {
+        const records = page.records.filter(record => activeCenterDays.includes(record.day));
+        const scored = records.filter(record => rubricRecordTotal(record) > 0);
+        const total = records.reduce((sum, record) => sum + rubricRecordTotal(record), 0);
+        rubricPoints += total;
+        if (scored.length > 0) {
+          weeklyRubric.push({
+            title: `${section.title} - ${page.title}`,
+            total,
+            daysScored: scored.length,
+            dailyAverage: total / scored.length
+          });
+        }
+      }
+    });
+  });
+
+  const totalPrayers = mosqueCount + onTimeCount + missedCount;
+  return {
+    mosqueCount,
+    onTimeCount,
+    missedCount,
+    totalPrayers,
+    mosqueRate: totalPrayers > 0 ? Math.round((mosqueCount / totalPrayers) * 100) : 0,
+    prayerPoints,
+    rubricPoints,
+    totalPoints: prayerPoints + rubricPoints,
+    weeklyRubric
+  };
+}
+
+// Builds the messages a parent should see about one child.
+function getParentAlerts(student, stats, classAverage, activeCenterDays) {
+  const alerts = [];
+  const today = getTodayArabicDay();
+  const records = student.attendanceRecords || {};
+
+  if (activeCenterDays.includes(today) && records[today] === 'absent') {
+    alerts.push({
+      id: 'absent-today',
+      level: 'danger',
+      title: `لم يحضر ${student.name} اليوم`,
+      message: `سُجّل غياب ${student.name} اليوم (${today}). نرجو التواصل مع مشرف الشعبة لمعرفة السبب.`
+    });
+  }
+
+  const otherAbsentDays = activeCenterDays.filter(day => day !== today && records[day] === 'absent');
+  if (otherAbsentDays.length > 0) {
+    alerts.push({
+      id: 'absent-week',
+      level: 'warning',
+      title: 'غياب مسجّل هذا الأسبوع',
+      message: `سُجّل غياب ${student.name} في: ${otherAbsentDays.join('، ')}.`
+    });
+  }
+
+  const weeks = stats.weeklyRubric;
+  if (weeks.length >= 2) {
+    const last = weeks[weeks.length - 1];
+    const previous = weeks[weeks.length - 2];
+    if (last.dailyAverage < previous.dailyAverage) {
+      alerts.push({
+        id: 'points-declining',
+        level: 'warning',
+        title: 'تراجع في نقاط التقييم',
+        message: `معدل نقاط ${student.name} اليومي انخفض من ${previous.dailyAverage.toFixed(1)} إلى ${last.dailyAverage.toFixed(1)} من ${MAX_RUBRIC_PER_DAY} مقارنة بالأسبوع السابق.`
+      });
+    }
+  }
+  if (weeks.length >= 1) {
+    const last = weeks[weeks.length - 1];
+    if (last.dailyAverage < MAX_RUBRIC_PER_DAY * 0.6) {
+      alerts.push({
+        id: 'points-low',
+        level: 'warning',
+        title: 'نقاط التقييم منخفضة',
+        message: `معدل نقاط ${student.name} في آخر تقييم ${last.dailyAverage.toFixed(1)} من ${MAX_RUBRIC_PER_DAY} يومياً. يُنصح بمتابعته في الحفظ والمراجعة.`
+      });
+    }
+  }
+  if (classAverage > 0 && stats.totalPoints > 0 && stats.totalPoints < classAverage * 0.8) {
+    alerts.push({
+      id: 'below-class-average',
+      level: 'warning',
+      title: 'أقل من متوسط الشعبة',
+      message: `مجموع نقاط ${student.name} (${stats.totalPoints}) أقل من متوسط شعبته (${Math.round(classAverage)}).`
+    });
+  }
+
+  return alerts;
+}
+
+// Parents may only change the prayer-tracking pages of their own children.
+// Everything else in the passport is taken from the stored copy.
+function mergeParentPrayerEdits(storedPassport, editedPassport) {
+  if (!storedPassport?.sections || !editedPassport?.sections) return storedPassport;
+  const merged = JSON.parse(JSON.stringify(storedPassport));
+  merged.sections.forEach((section, sectionIndex) => {
+    (section.pages || []).forEach((page, pageIndex) => {
+      if (page.type !== 'prayer_tracking') return;
+      const editedPage = editedPassport.sections[sectionIndex]?.pages?.[pageIndex];
+      if (editedPage?.type !== 'prayer_tracking') return;
+      const editedByDay = new Map((editedPage.prayerData || []).map(row => [row.day, row]));
+      page.prayerData = (page.prayerData || []).map(row => {
+        const edited = editedByDay.get(row.day);
+        if (!edited) return row;
+        const next = { ...row };
+        PRAYERS_LIST.forEach(prayer => {
+          const value = Number(edited[prayer.key]);
+          next[prayer.key] = [0, 1, 2, 3].includes(value) ? value : row[prayer.key];
+        });
+        ['sunnah', 'adhkar', 'salawat', 'guardianSignature'].forEach(key => {
+          next[key] = Boolean(edited[key]);
+        });
+        return next;
+      });
+    });
+  });
+  return merged;
+}
+
+// ==========================================
+// Component: ParentHomeView (alerts + children summary)
+// ==========================================
+function ParentHomeView({ kids, allStudents, classes, activeCenterDays, currentUser, onOpenPassport }) {
+  const today = getTodayArabicDay();
+  const settings = useUserSettings();
+  const prefs = settings.parentAlerts;
+  const orderedKids = useMemo(() => [...kids].sort((a, b) => (
+    Number(String(b.id) === String(settings.defaultChildId)) - Number(String(a.id) === String(settings.defaultChildId))
+  )), [kids, settings.defaultChildId]);
+  const alertAllowed = (alert) => {
+    if (alert.id.startsWith('absent')) return prefs.absence;
+    if (alert.id.startsWith('points')) return prefs.points;
+    if (alert.id === 'below-class-average') return prefs.classAverage;
+    return true;
+  };
+
+  const cards = useMemo(() => orderedKids.map(kid => {
+    const klass = classes.find(item => String(item.id) === String(kid.classId));
+    const classmates = allStudents.filter(student => (
+      String(student.classId) === String(kid.classId) && student.status === 'approved'
+    ));
+    const ranked = classmates
+      .map(student => ({ id: student.id, ...computeStudentStats(student, activeCenterDays) }))
+      .sort((a, b) => (b.totalPoints - a.totalPoints) || (b.mosqueRate - a.mosqueRate));
+    const stats = ranked.find(item => item.id === kid.id) || { id: kid.id, ...computeStudentStats(kid, activeCenterDays) };
+    const classAverage = ranked.length
+      ? ranked.reduce((sum, item) => sum + item.totalPoints, 0) / ranked.length
+      : 0;
+    return {
+      kid,
+      klass,
+      stats,
+      rank: ranked.findIndex(item => item.id === kid.id) + 1,
+      classSize: ranked.length,
+      alerts: getParentAlerts(kid, stats, classAverage, activeCenterDays).filter(alertAllowed)
+    };
+  }), [orderedKids, allStudents, classes, activeCenterDays, prefs]);
+
+  return (
+    <div className="space-y-6">
+      <div className="rounded-3xl bg-gradient-to-l from-emerald-900 to-emerald-800 p-4 md:p-6 text-white shadow-lg">
+        <p className="text-xs text-amber-200">بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ</p>
+        <h2 className="mt-1 text-xl font-black text-amber-300">مرحباً {currentUser?.name || 'ولي الأمر'}</h2>
+        <p className="mt-1 text-sm text-emerald-100">
+          هنا تجد تنبيهات الحضور والنقاط لأبنائك، ويمكنك تسجيل صلواتهم من جواز السفر.
+        </p>
+      </div>
+
+      {cards.length === 0 && (
+        <div className="rounded-3xl border border-slate-200 bg-white p-6 md:p-10 text-center text-slate-500">
+          لا يوجد طلاب معتمدون مرتبطون بحسابك حالياً. يرجى التواصل مع إدارة المركز.
+        </div>
+      )}
+
+      {cards.map(({ kid, klass, stats, rank, classSize, alerts }) => (
+        <section key={kid.id} className="space-y-4 rounded-3xl border border-slate-200/80 bg-white p-4 md:p-6 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-lg font-black text-slate-900">{kid.name}</h3>
+              <p className="text-xs text-slate-500">{klass?.name || 'شُعبة غير محددة'} · حضور اليوم ({today}): {ATTENDANCE_LABELS[kid.attendanceRecords?.[today]] || 'لم يُسجَّل بعد'}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenPassport(kid.id)}
+              className="min-h-11 rounded-2xl bg-emerald-800 px-4 text-xs font-black text-white hover:bg-emerald-900"
+            >
+              فتح جواز السفر وتسجيل الصلاة
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            {alerts.length === 0 ? (
+              <div className="flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+                <CheckCircle2 className="h-5 w-5 shrink-0" />
+                <span>لا توجد تنبيهات. الحضور والنقاط على ما يرام.</span>
+              </div>
+            ) : alerts.map(alert => (
+              <div
+                key={alert.id}
+                className={`flex items-start gap-3 rounded-2xl border px-4 py-3 text-sm ${
+                  alert.level === 'danger'
+                    ? 'border-rose-200 bg-rose-50 text-rose-900'
+                    : 'border-amber-200 bg-amber-50 text-amber-900'
+                }`}
+              >
+                <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
+                <div>
+                  <p className="font-black">{alert.title}</p>
+                  <p className="mt-0.5 leading-6">{alert.message}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-2xl bg-slate-50 p-3 text-center">
+              <p className="text-[11px] text-slate-500">مجموع النقاط</p>
+              <p className="font-mono text-xl font-black text-emerald-900">{stats.totalPoints}</p>
+            </div>
+            <div className="rounded-2xl bg-slate-50 p-3 text-center">
+              <p className="text-[11px] text-slate-500">الترتيب في الشعبة</p>
+              <p className="font-mono text-xl font-black text-emerald-900">{rank > 0 ? `${rank} من ${classSize}` : '-'}</p>
+            </div>
+            <div className="rounded-2xl bg-slate-50 p-3 text-center">
+              <p className="text-[11px] text-slate-500">صلاة الجماعة</p>
+              <p className="font-mono text-xl font-black text-emerald-900">{stats.mosqueRate}%</p>
+            </div>
+            <div className="rounded-2xl bg-slate-50 p-3 text-center">
+              <p className="text-[11px] text-slate-500">الأجزاء المحفوظة</p>
+              <p className="font-mono text-xl font-black text-emerald-900">{kid.juzMemorized}</p>
+            </div>
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+// ==========================================
+// Component: ParentClassStatsView (class statistics for parents)
+// ==========================================
+function ParentClassStatsView({ kids, allStudents, classes, activeCenterDays }) {
+  const today = getTodayArabicDay();
+  const kidIds = useMemo(() => new Set(kids.map(kid => String(kid.id))), [kids]);
+
+  const classCards = useMemo(() => {
+    const classIds = [...new Set(kids.map(kid => String(kid.classId)))];
+    return classIds.map(classId => {
+      const klass = classes.find(item => String(item.id) === classId);
+      const students = allStudents.filter(student => String(student.classId) === classId && student.status === 'approved');
+      const ranked = students
+        .map(student => ({ student, ...computeStudentStats(student, activeCenterDays) }))
+        .sort((a, b) => (b.totalPoints - a.totalPoints) || (b.mosqueRate - a.mosqueRate) || (b.student.juzMemorized - a.student.juzMemorized));
+      const count = ranked.length;
+      const attendance = { present: 0, late: 0, excused: 0, absent: 0 };
+      students.forEach(student => {
+        const status = student.attendanceRecords?.[today];
+        if (status in attendance) attendance[status] += 1;
+      });
+      return {
+        classId,
+        klass,
+        ranked,
+        count,
+        averagePoints: count ? Math.round(ranked.reduce((sum, item) => sum + item.totalPoints, 0) / count) : 0,
+        averageMosque: count ? Math.round(ranked.reduce((sum, item) => sum + item.mosqueRate, 0) / count) : 0,
+        topPoints: count ? ranked[0].totalPoints : 0,
+        attendance
+      };
+    });
+  }, [kids, allStudents, classes, activeCenterDays, today]);
+
+  if (classCards.length === 0) {
+    return (
+      <div className="rounded-3xl border border-slate-200 bg-white p-6 md:p-10 text-center text-slate-500">
+        لا توجد بيانات إحصائية لعرضها حالياً.
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {classCards.map(card => (
+        <section key={card.classId} className="space-y-5 rounded-3xl border border-slate-200/80 bg-white p-4 md:p-6 shadow-xs">
+          <div>
+            <h2 className="flex items-center gap-2 text-lg font-black text-slate-900">
+              <BarChart3 className="h-5 w-5 text-emerald-800" />
+              <span>إحصاء الشعبة: {card.klass?.name || 'غير محددة'}</span>
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              تظهر أسماء الأبناء فقط، ويُعرض بقية الطلاب بالترتيب حفاظاً على خصوصيتهم.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-2xl bg-slate-50 p-3 text-center">
+              <p className="text-[11px] text-slate-500">عدد الطلاب</p>
+              <p className="font-mono text-xl font-black text-emerald-900">{card.count}</p>
+            </div>
+            <div className="rounded-2xl bg-slate-50 p-3 text-center">
+              <p className="text-[11px] text-slate-500">متوسط النقاط</p>
+              <p className="font-mono text-xl font-black text-emerald-900">{card.averagePoints}</p>
+            </div>
+            <div className="rounded-2xl bg-slate-50 p-3 text-center">
+              <p className="text-[11px] text-slate-500">متوسط صلاة الجماعة</p>
+              <p className="font-mono text-xl font-black text-emerald-900">{card.averageMosque}%</p>
+            </div>
+            <div className="rounded-2xl bg-slate-50 p-3 text-center">
+              <p className="text-[11px] text-slate-500">أعلى نقاط</p>
+              <p className="font-mono text-xl font-black text-emerald-900">{card.topPoints}</p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-black text-slate-700">حضور اليوم ({today}):</span>
+            <span className="rounded-full bg-emerald-50 px-3 py-1 font-bold text-emerald-800">حاضر {card.attendance.present}</span>
+            <span className="rounded-full bg-amber-50 px-3 py-1 font-bold text-amber-800">متأخر {card.attendance.late}</span>
+            <span className="rounded-full bg-sky-50 px-3 py-1 font-bold text-sky-800">بعذر {card.attendance.excused}</span>
+            <span className="rounded-full bg-rose-50 px-3 py-1 font-bold text-rose-800">غائب {card.attendance.absent}</span>
+          </div>
+
+          <div className="w-full overflow-x-auto rounded-2xl border border-slate-200">
+            <table data-stack data-stack-title="1" className="w-full text-center text-xs rt-grid">
+              <thead className="bg-slate-50 font-black text-slate-700">
+                <tr>
+                  <th className="px-3 py-3">الترتيب</th>
+                  <th className="px-3 py-3 text-right">الطالب</th>
+                  <th className="px-3 py-3">النقاط</th>
+                  <th className="px-3 py-3">صلاة الجماعة</th>
+                  <th className="px-3 py-3">الأجزاء</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {card.ranked.map((item, index) => {
+                  const isMine = kidIds.has(String(item.student.id));
+                  return (
+                    <tr key={item.student.id} className={isMine ? 'bg-amber-50 font-black text-emerald-950' : 'text-slate-700'}>
+                      <td className="px-3 py-3 font-mono">{index + 1}</td>
+                      <td className="px-3 py-3 text-right">
+                        {isMine || SHOW_CLASSMATE_NAMES ? item.student.name : `طالب ${index + 1}`}
+                        {isMine && <span className="mr-2 rounded-md bg-amber-200 px-1.5 py-0.5 text-[10px]">ابنك</span>}
+                      </td>
+                      <td className="px-3 py-3 font-mono">{item.totalPoints}</td>
+                      <td className="px-3 py-3 font-mono">{item.mosqueRate}%</td>
+                      <td className="px-3 py-3 font-mono">{item.student.juzMemorized}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+// ==========================================
+// Component: ParentsManagementView (general supervisor creates parent accounts)
+// ==========================================
+function ParentsManagementView({ parents, students, classes, onCreateParent, onToggleParent }) {
+  const [name, setName] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [search, setSearch] = useState('');
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [formError, setFormError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+
+  const approvedStudents = useMemo(() => (
+    students.filter(student => student.status === 'approved')
+  ), [students]);
+
+  const filteredStudents = useMemo(() => {
+    const term = search.trim();
+    return approvedStudents.filter(student => !term || student.name.includes(term));
+  }, [approvedStudents, search]);
+
+  const studentName = (id) => students.find(student => String(student.id) === String(id))?.name || 'طالب محذوف';
+  const className = (classId) => classes.find(item => String(item.id) === String(classId))?.name || '';
+
+  const toggleStudent = (id) => {
+    setSelectedIds(previous => previous.includes(id) ? previous.filter(item => item !== id) : [...previous, id]);
+  };
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    setFormError('');
+    if (!name.trim()) return setFormError('اسم ولي الأمر مطلوب.');
+    if (!/^[A-Za-z0-9._-]+$/.test(username.trim())) return setFormError('اسم المستخدم: أحرف إنجليزية وأرقام فقط.');
+    if (password.length < 8) return setFormError('كلمة المرور يجب أن تكون 8 أحرف على الأقل.');
+    if (selectedIds.length === 0) return setFormError('اختر ابناً واحداً على الأقل.');
+
+    setIsSaving(true);
+    const ok = await onCreateParent({
+      name: name.trim(),
+      username: username.trim(),
+      password,
+      studentIds: selectedIds
+    });
+    setIsSaving(false);
+    if (ok) {
+      setName('');
+      setUsername('');
+      setPassword('');
+      setSelectedIds([]);
+      setSearch('');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <form onSubmit={handleSubmit} className="space-y-4 rounded-3xl border border-slate-200/80 bg-white p-4 md:p-6 shadow-xs">
+        <h2 className="flex items-center gap-2 text-lg font-black text-slate-900">
+          <Users className="h-5 w-5 text-emerald-800" />
+          <span>إنشاء حساب ولي أمر</span>
+        </h2>
+
+        <div className="grid gap-3 sm:grid-cols-3">
+          <input value={name} onChange={e => setName(e.target.value)} placeholder="اسم ولي الأمر" className="min-h-11 rounded-2xl border border-slate-200 px-4 text-sm outline-none focus:border-emerald-600" />
+          <input value={username} onChange={e => setUsername(e.target.value.trim())} placeholder="اسم المستخدم" dir="ltr" className="min-h-11 rounded-2xl border border-slate-200 px-4 text-left text-sm outline-none focus:border-emerald-600" />
+          <input value={password} onChange={e => setPassword(e.target.value)} type="password" placeholder="كلمة المرور (8 أحرف على الأقل)" dir="ltr" className="min-h-11 rounded-2xl border border-slate-200 px-4 text-left text-sm outline-none focus:border-emerald-600" />
+        </div>
+
+        <div className="space-y-2">
+          <p className="text-xs font-black text-slate-700">الأبناء المرتبطون بالحساب ({selectedIds.length})</p>
+          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="ابحث باسم الطالب" className="min-h-11 w-full rounded-2xl border border-slate-200 px-4 text-sm outline-none focus:border-emerald-600" />
+          <div className="max-h-56 space-y-1 overflow-y-auto rounded-2xl border border-slate-200 p-2">
+            {filteredStudents.length === 0 && <p className="p-3 text-center text-xs text-slate-400">لا يوجد طلاب مطابقون.</p>}
+            {filteredStudents.map(student => (
+              <label key={student.id} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl px-3 text-sm hover:bg-slate-50">
+                <input type="checkbox" checked={selectedIds.includes(student.id)} onChange={() => toggleStudent(student.id)} className="h-4 w-4" />
+                <span className="font-bold text-slate-800">{student.name}</span>
+                <span className="text-[11px] text-slate-400">{className(student.classId)}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+
+        {formError && (
+          <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{formError}</div>
+        )}
+
+        <button type="submit" disabled={isSaving} className="min-h-11 rounded-2xl bg-emerald-800 px-5 text-sm font-black text-white hover:bg-emerald-900 disabled:opacity-60">
+          {isSaving ? 'جارٍ الحفظ...' : 'إنشاء الحساب'}
+        </button>
+      </form>
+
+      <div className="space-y-3 rounded-3xl border border-slate-200/80 bg-white p-4 md:p-6 shadow-xs">
+        <h3 className="text-sm font-black text-slate-900">حسابات أولياء الأمور ({parents.length})</h3>
+        {parents.length === 0 && <p className="text-xs text-slate-400">لم يتم إنشاء أي حساب بعد.</p>}
+        {parents.map(parent => (
+          <div key={parent.id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-slate-50 p-4">
+            <div>
+              <p className="text-sm font-black text-slate-900">{parent.name || parent.username}</p>
+              <p className="font-mono text-[11px] text-slate-500" dir="ltr">{parent.username}</p>
+              <p className="mt-1 text-xs text-slate-600">
+                الأبناء: {(parent.student_ids || []).map(studentName).join('، ') || 'لا يوجد'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onToggleParent(parent.id, !parent.is_active)}
+              className={`min-h-11 rounded-xl px-4 text-xs font-bold ${
+                parent.is_active ? 'bg-rose-50 text-rose-700 hover:bg-rose-100' : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+              }`}
+            >
+              {parent.is_active ? 'إيقاف الحساب' : 'تفعيل الحساب'}
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
+// View As (role preview) for the general supervisor
+// ==========================================
+const PREVIEW_BLOCKED_MESSAGE = 'التعديل معطّل في وضع المعاينة';
+
+// Turns a preview selection into the user object the rest of the app should behave as.
+// Uses only data that is already loaded (supervisors, parents, students, classes).
+function resolvePreview(config, { supervisors, parents, students, classes }) {
+  if (!config) return null;
+
+  if (config.mode === 'role') {
+    if (![ROLES.CENTER_MANAGER, ROLES.GENERAL_SUPERVISOR].includes(config.role)) return null;
+    return {
+      roleLabel: ROLE_LABELS[config.role],
+      accountLabel: '(عرض عام للدور)',
+      user: {
+        id: `preview-role-${config.role}`,
+        name: ROLE_LABELS[config.role],
+        username: '',
+        role: config.role,
+        roleTitle: ROLE_LABELS[config.role],
+        assignedClassId: null,
+        supervisorId: null,
+        studentIds: []
+      }
+    };
+  }
+
+  if (config.mode === 'supervisor') {
+    const supervisor = supervisors.find(item => (
+      String(item.id) === String(config.targetId) && item.role === ROLES.CLASS_SUPERVISOR
+    ));
+    if (!supervisor) return null;
+    const klass = classes.find(item => String(item.id) === String(supervisor.assignedClassId));
+    return {
+      roleLabel: 'مشرف عادي',
+      accountLabel: `${supervisor.name}${klass ? ` (${klass.name})` : ''}`,
+      user: {
+        id: `preview-${supervisor.id}`,
+        name: supervisor.name,
+        username: '',
+        role: ROLES.CLASS_SUPERVISOR,
+        roleTitle: supervisor.roleTitle || 'مشرف شُعبة',
+        assignedClassId: supervisor.assignedClassId || null,
+        supervisorId: supervisor.id,
+        studentIds: []
+      }
+    };
+  }
+
+  if (config.mode === 'parent') {
+    if (config.kind === 'student') {
+      const student = students.find(item => (
+        String(item.id) === String(config.targetId) && item.status === 'approved'
+      ));
+      if (!student) return null;
+      return {
+        roleLabel: 'ولي أمر',
+        accountLabel: `الطالب ${student.name}`,
+        user: {
+          id: `preview-student-${student.id}`,
+          name: `ولي أمر ${student.name}`,
+          username: '',
+          role: ROLES.PARENT,
+          roleTitle: 'ولي أمر',
+          assignedClassId: null,
+          supervisorId: null,
+          studentIds: [student.id]
+        }
+      };
+    }
+    const parent = parents.find(item => String(item.id) === String(config.targetId));
+    if (!parent) return null;
+    return {
+      roleLabel: 'ولي أمر',
+      accountLabel: parent.name || parent.username,
+      user: {
+        id: `preview-${parent.id}`,
+        name: parent.name || parent.username,
+        username: parent.username || '',
+        role: ROLES.PARENT,
+        roleTitle: 'ولي أمر',
+        assignedClassId: null,
+        supervisorId: null,
+        studentIds: parent.student_ids || []
+      }
+    };
+  }
+
+  return null;
+}
+
+function PreviewSwitcher({ previewConfig, supervisors, classes, parents, students, onChange }) {
+  const [emptyHint, setEmptyHint] = useState('');
+  const classSupervisors = supervisors.filter(item => item.role === ROLES.CLASS_SUPERVISOR);
+  const approvedStudents = students.filter(item => item.status === 'approved');
+  const mode = previewConfig?.mode === 'role' ? previewConfig.role : (previewConfig?.mode || 'general');
+  const selectClass = 'min-h-11 md:min-h-9 min-w-0 max-w-full rounded-xl border border-emerald-700 px-3 text-xs font-bold outline-none focus:border-amber-400';
+  const targetSelectClass = `${selectClass} w-full md:w-auto`;
+
+  const className = (classId) => classes.find(item => String(item.id) === String(classId))?.name || 'بدون شُعبة';
+
+  const handleModeChange = (nextMode) => {
+    setEmptyHint('');
+    if (nextMode === 'general') {
+      onChange(null);
+      return;
+    }
+    if (nextMode === ROLES.CENTER_MANAGER || nextMode === ROLES.GENERAL_SUPERVISOR) {
+      onChange({ mode: 'role', role: nextMode });
+      return;
+    }
+    if (nextMode === 'supervisor') {
+      if (classSupervisors.length === 0) {
+        setEmptyHint('لا يوجد مشرفو شُعب لمعاينتهم.');
+        return;
+      }
+      onChange({ mode: 'supervisor', targetId: classSupervisors[0].id });
+      return;
+    }
+    if (parents.length > 0) {
+      onChange({ mode: 'parent', kind: 'account', targetId: parents[0].id });
+    } else if (approvedStudents.length > 0) {
+      onChange({ mode: 'parent', kind: 'student', targetId: approvedStudents[0].id });
+    } else {
+      setEmptyHint('لا توجد حسابات أولياء أمور ولا طلاب معتمدون للمعاينة.');
+    }
+  };
+
+  const handleParentTargetChange = (value) => {
+    const separator = value.indexOf(':');
+    onChange({ mode: 'parent', kind: value.slice(0, separator), targetId: value.slice(separator + 1) });
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="flex items-center gap-1.5 text-xs font-black text-amber-300">
+        <Eye className="h-4 w-4" />
+        <span>معاينة الواجهة:</span>
+      </span>
+
+      <select
+        aria-label="نوع المعاينة"
+        value={mode}
+        onChange={event => handleModeChange(event.target.value)}
+        className={selectClass}
+      >
+        <option value="general">مدير النظام (عرضي العادي)</option>
+        <option value={ROLES.CENTER_MANAGER}>مسؤول المركز</option>
+        <option value={ROLES.GENERAL_SUPERVISOR}>المشرف العام</option>
+        <option value="supervisor">مشرف عادي</option>
+        <option value="parent">ولي أمر</option>
+      </select>
+
+      {mode === 'supervisor' && (
+        <select
+          aria-label="اختيار المشرف"
+          value={previewConfig.targetId}
+          onChange={event => onChange({ mode: 'supervisor', targetId: event.target.value })}
+          className={targetSelectClass}
+        >
+          {classSupervisors.map(item => (
+            <option key={item.id} value={item.id}>
+              {item.name} — {className(item.assignedClassId)}
+            </option>
+          ))}
+        </select>
+      )}
+
+      {mode === 'parent' && (
+        <select
+          aria-label="اختيار ولي الأمر أو الطالب"
+          value={`${previewConfig.kind}:${previewConfig.targetId}`}
+          onChange={event => handleParentTargetChange(event.target.value)}
+          className={targetSelectClass}
+        >
+          {parents.length > 0 && (
+            <optgroup label="حسابات أولياء الأمور">
+              {parents.map(item => (
+                <option key={item.id} value={`account:${item.id}`}>
+                  {item.name || item.username}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          {approvedStudents.length > 0 && (
+            <optgroup label="أو معاينة كولي أمر طالب">
+              {approvedStudents.map(item => (
+                <option key={item.id} value={`student:${item.id}`}>
+                  {item.name} — {className(item.classId)}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </select>
+      )}
+
+      {emptyHint && <span className="text-xs font-bold text-amber-200">{emptyHint}</span>}
+    </div>
+  );
+}
+
 function scopeStudentForRole(
   student,
   currentUser,
   isGeneralSupervisor: boolean
 ) {
   if (isGeneralSupervisor) return student;
+  if (currentUser?.role === ROLES.PARENT) {
+    const ownIds = (currentUser.studentIds || []).map(String);
+    return ownIds.includes(String(student.id)) && student.status === 'approved' ? { ...student } : null;
+  }
   if (String(student.classId) !== String(currentUser?.assignedClassId)) return null;
   if (!['approved', 'pending_approval'].includes(student.status)) return null;
 
@@ -603,6 +2003,7 @@ function createInitialPassport(sectionCount = 3) {
 // Component: ClassesManagementView
 // ==========================================
 function ClassesManagementView({ classes, students, currentUser, onAddClass, onUpdateClass, onEditStudent, onDeleteStudent, onDeleteClass, isGeneralSupervisor }) {
+  const { canViewPayments } = useAccess();
   const [isOpen, setIsOpen] = useState(false);
   const [editingClass, setEditingClass] = useState(null);
   const visibleClasses = useMemo(
@@ -648,7 +2049,7 @@ function ClassesManagementView({ classes, students, currentUser, onAddClass, onU
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 md:p-6 rounded-3xl border border-slate-200/80 shadow-xs">
         <div>
           <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
             <Layers className="w-5 h-5 text-emerald-800" />
@@ -681,7 +2082,7 @@ function ClassesManagementView({ classes, students, currentUser, onAddClass, onU
             <div
               key={cls.id}
               onClick={() => setSelectedClassForView(cls.id)}
-              className={`p-5 rounded-3xl border cursor-pointer transition-all ${
+              className={`p-4 md:p-6 rounded-3xl border cursor-pointer transition-all ${
                 isSelected
                   ? 'bg-emerald-50/50 border-emerald-500 ring-2 ring-emerald-500/20 shadow-md'
                   : 'bg-white border-slate-200 hover:border-emerald-300 hover:shadow-xs'
@@ -745,14 +2146,14 @@ function ClassesManagementView({ classes, students, currentUser, onAddClass, onU
           </div>
 
           <div className="w-full overflow-x-auto -webkit-overflow-scrolling-touch">
-            <table className="w-full text-right text-xs">
+            <table data-stack data-stack-title="1" data-stack-wide={canViewPayments ? '5' : '4'} className="w-full text-right text-xs rt-grid">
               <thead className="bg-slate-100/80 text-slate-600 font-bold">
                 <tr>
                   <th className="py-2.5 px-3">#</th>
                   <th className="py-2.5 px-3">اسم الطالب</th>
                   <th className="py-2.5 px-3 text-center">أجزاء الحفظ</th>
                   <th className="py-2.5 px-3 text-center">رقم ولي الأمر</th>
-                  {isGeneralSupervisor && <th className="py-2.5 px-3 text-center">حالة الرسوم</th>}
+                  {canViewPayments && <th className="py-2.5 px-3 text-center">حالة الرسوم</th>}
                   {isGeneralSupervisor && <th className="py-2.5 px-3 text-center">الإجراء</th>}
                 </tr>
               </thead>
@@ -763,7 +2164,7 @@ function ClassesManagementView({ classes, students, currentUser, onAddClass, onU
                     <td className="py-2.5 px-3 font-bold text-slate-900">{st.name}</td>
                     <td className="py-2.5 px-3 text-center font-bold text-emerald-800">{st.juzMemorized} أجزاء</td>
                     <td className="py-2.5 px-3 text-center font-mono text-slate-700">{st.guardianPhone}</td>
-                    {isGeneralSupervisor && <td className="py-2.5 px-3 text-center">
+                    {canViewPayments && <td className="py-2.5 px-3 text-center">
                       {st.tuitionPaid ? (
                         <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 text-[10px] font-bold">
                           مسدد (15 د.أ) ✓
@@ -772,38 +2173,6 @@ function ClassesManagementView({ classes, students, currentUser, onAddClass, onU
                         <span className="px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-bold">
                           غير مسدد
                         </span>
-                      )}
-
-                      {(isOpen || editingClass) && (
-                        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
-                          <form
-                            onSubmit={editingClass ? handleSaveEdit : handleSubmitNew}
-                            className="bg-white rounded-3xl p-6 w-full max-w-md space-y-3"
-                          >
-                            <h3 className="font-black text-slate-900">{editingClass ? 'تعديل بيانات الشعبة' : 'إنشاء شعبة جديدة'}</h3>
-                            {(editingClass ? editForm : form) && ['name', 'room', 'curriculumJuz'].map(field => (
-                              <input
-                                key={field}
-                                required={field === 'name'}
-                                placeholder={{ name: 'اسم الشعبة', room: 'الغرفة', curriculumJuz: 'المنهج / الأجزاء المقررة للشعبة' }[field]}
-                                value={(editingClass ? editForm : form)[field]}
-                                onChange={e => (editingClass ? setEditForm : setForm)(prev => ({ ...prev, [field]: e.target.value }))}
-                                className="w-full px-3 py-2 border rounded-xl"
-                              />
-                            ))}
-                            <div className="grid grid-cols-2 gap-3">
-                              <input type="number" min="1" placeholder="السعة" value={(editingClass ? editForm : form).capacity} onChange={e => (editingClass ? setEditForm : setForm)(prev => ({ ...prev, capacity: e.target.value }))} className="px-3 py-2 border rounded-xl" />
-                              <input type="number" min="1" placeholder="عدد الأقسام" value={(editingClass ? editForm : form).sectionsCount} onChange={e => (editingClass ? setEditForm : setForm)(prev => ({ ...prev, sectionsCount: e.target.value }))} className="px-3 py-2 border rounded-xl" />
-                            </div>
-                            <select value={(editingClass ? editForm : form).level} onChange={e => (editingClass ? setEditForm : setForm)(prev => ({ ...prev, level: e.target.value }))} className="w-full px-3 py-2 border rounded-xl">
-                              <option>تأسيسي</option><option>متوسط</option><option>متقدم</option>
-                            </select>
-                            <div className="flex justify-end gap-2">
-                              <button type="button" onClick={() => { setIsOpen(false); setEditingClass(null); }} className="px-4 py-2 rounded-xl bg-slate-100 font-bold">إلغاء</button>
-                              <button type="submit" className="px-4 py-2 rounded-xl bg-emerald-800 text-white font-bold">حفظ</button>
-                            </div>
-                          </form>
-                        </div>
                       )}
                     </td>}
                     {isGeneralSupervisor && <td className="py-2.5 px-3 text-center">
@@ -832,7 +2201,7 @@ function ClassesManagementView({ classes, students, currentUser, onAddClass, onU
                 ))}
                 {activeClassStudents.length === 0 && (
                   <tr>
-                    <td colSpan={isGeneralSupervisor ? 6 : 4} className="py-8 text-center text-slate-400">
+                    <td colSpan={4 + (isGeneralSupervisor ? 1 : 0) + (canViewPayments ? 1 : 0)} className="py-8 text-center text-slate-400">
                       لا يوجد طلاب مقيدين في هذه الشُعبة حالياً.
                     </td>
                   </tr>
@@ -845,7 +2214,7 @@ function ClassesManagementView({ classes, students, currentUser, onAddClass, onU
 
       {editingClass && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-4 md:p-6 shadow-2xl border border-slate-200 space-y-4">
             <div className="flex items-center justify-between border-b pb-3 border-slate-100">
               <h3 className="font-black text-slate-900 text-sm">تعديل بيانات الشُعبة</h3>
               <button type="button" onClick={() => setEditingClass(null)} className="p-1 text-slate-400 hover:text-slate-600">
@@ -922,7 +2291,7 @@ function ClassesManagementView({ classes, students, currentUser, onAddClass, onU
 
       {isOpen && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-4 md:p-6 shadow-2xl border border-slate-200 space-y-4">
             <div className="flex items-center justify-between border-b pb-3 border-slate-100">
               <h3 className="font-black text-slate-900 text-sm">إنشاء حلقة / شُعبة جديدة</h3>
               <button type="button" onClick={() => setIsOpen(false)} className="p-1 text-slate-400 hover:text-slate-600">
@@ -1014,6 +2383,7 @@ function SupervisorsManagementView({
   onApproveShift,
   onUpdateShift
 }) {
+  const { assignableRoles, canManageRole, canDeleteSupervisor } = useAccess();
   const [activeSubTab, setActiveSubTab] = useState('list');
   const [isAddSupervisorOpen, setIsAddSupervisorOpen] = useState(false);
   const [editingSupervisor, setEditingSupervisor] = useState(null);
@@ -1068,7 +2438,7 @@ function SupervisorsManagementView({
     onUpdateSupervisor({
       ...editingSupervisor,
       ...editSupForm,
-      roleTitle: editSupForm.role === ROLES.GENERAL_SUPERVISOR ? 'المشرف العام' : 'مشرف شُعبة'
+      roleTitle: editSupForm.role === editingSupervisor.role ? editingSupervisor.roleTitle : getDefaultRoleTitle(editSupForm.role)
     });
     setEditingSupervisor(null);
   };
@@ -1077,7 +2447,7 @@ function SupervisorsManagementView({
     e.preventDefault();
     const created = await onAddSupervisor({
       ...supForm,
-      roleTitle: supForm.role === ROLES.GENERAL_SUPERVISOR ? 'المشرف العام' : 'مشرف شُعبة',
+      roleTitle: getDefaultRoleTitle(supForm.role),
       hireDate: new Date().toISOString().split('T')[0]
     });
     if (created) {
@@ -1122,7 +2492,7 @@ function SupervisorsManagementView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 md:p-6 rounded-3xl border border-slate-200/80 shadow-xs">
         <div>
           <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
             <Shield className="w-5 h-5 text-emerald-800" />
@@ -1175,17 +2545,18 @@ function SupervisorsManagementView({
       {activeSubTab === 'list' && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {supervisors.map((sup) => (
-            <div key={sup.id} className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-3">
+            <div key={sup.id} className="bg-white p-4 md:p-6 rounded-3xl border border-slate-200 shadow-xs space-y-3">
               <div className="flex items-center justify-between">
                 <span
                   className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
-                    sup.role === ROLES.GENERAL_SUPERVISOR ? 'bg-amber-100 text-amber-950' : 'bg-emerald-100 text-emerald-900'
+                    isManagementRole(sup.role) ? 'bg-amber-100 text-amber-950' : 'bg-emerald-100 text-emerald-900'
                   }`}
                 >
                   {sup.roleTitle}
                 </span>
                 <div className="flex items-center gap-1.5">
-                  <button
+                  {canManageRole(sup.role) && (
+<button
                     type="button"
                     onClick={() => handleOpenEditSupervisor(sup)}
                     className="p-1 rounded-lg text-slate-400 hover:text-emerald-800 hover:bg-slate-100 transition-colors"
@@ -1193,11 +2564,12 @@ function SupervisorsManagementView({
                   >
                     <Edit2 className="w-3.5 h-3.5" />
                   </button>
-                  {sup.role === ROLES.GENERAL_SUPERVISOR || sup.roleTitle === 'المشرف العام' ? (
+)}
+                  {!canDeleteSupervisor(sup) ? (
                     <span
                       className="p-1 rounded-lg text-slate-300 cursor-not-allowed"
-                      title="المشرف العام محمي ولا يمكن حذفه"
-                      aria-label="المشرف العام محمي ولا يمكن حذفه"
+                      title="حساب إداري محمي. غيّر دوره أولاً ثم احذفه."
+                      aria-label="حساب إداري محمي. غيّر دوره أولاً ثم احذفه."
                     >
                       <Shield className="w-3.5 h-3.5" />
                     </span>
@@ -1248,7 +2620,7 @@ function SupervisorsManagementView({
             <h3 className="text-xs font-black text-slate-900">سجلات الحضور والانصراف للكادر</h3>
           </div>
           <div className="w-full overflow-x-auto -webkit-overflow-scrolling-touch">
-            <table className="w-full text-right text-xs">
+            <table data-stack data-stack-title="0" data-stack-wide="6" className="w-full text-right text-xs rt-grid">
               <thead className="bg-slate-100/80 text-slate-600 font-bold">
                 <tr>
                   <th className="py-2.5 px-3">المشرف</th>
@@ -1310,7 +2682,7 @@ function SupervisorsManagementView({
 
       {editingShift && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-4 md:p-6 shadow-2xl border border-slate-200 space-y-4">
             <div className="flex items-center justify-between border-b pb-3 border-slate-100">
               <h3 className="font-black text-slate-900 text-sm">تعديل سجل الدوام</h3>
               <button type="button" onClick={() => setEditingShift(null)} className="p-1 text-slate-400 hover:text-slate-600">
@@ -1380,7 +2752,7 @@ function SupervisorsManagementView({
 
       {editingSupervisor && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-4 md:p-6 shadow-2xl border border-slate-200 space-y-4">
             <div className="flex items-center justify-between border-b pb-3 border-slate-100">
               <h3 className="font-black text-slate-900 text-sm">تعديل بيانات المشرف</h3>
               <button type="button" onClick={() => setEditingSupervisor(null)} className="p-1 text-slate-400 hover:text-slate-600">
@@ -1427,8 +2799,9 @@ function SupervisorsManagementView({
                     onChange={(e) => setEditSupForm({ ...editSupForm, role: e.target.value })}
                     className="w-full px-3 py-2 border rounded-xl bg-white"
                   >
-                    <option value={ROLES.CLASS_SUPERVISOR}>مشرف شُعبة</option>
-                    <option value={ROLES.GENERAL_SUPERVISOR}>المشرف العام</option>
+                    {[...new Set([...assignableRoles, editSupForm.role])].map(roleValue => (
+                      <option key={roleValue} value={roleValue}>{ROLE_LABELS[normalizeRole(roleValue)] || roleValue}</option>
+                    ))}
                   </select>
                 </div>
                 <div>
@@ -1477,7 +2850,7 @@ function SupervisorsManagementView({
 
       {isAddSupervisorOpen && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-4 md:p-6 shadow-2xl border border-slate-200 space-y-4">
             <div className="flex items-center justify-between border-b pb-3 border-slate-100">
               <h3 className="font-black text-slate-900 text-sm">إضافة مشرف جديد للكادر</h3>
               <button type="button" onClick={() => setIsAddSupervisorOpen(false)} className="p-1 text-slate-400 hover:text-slate-600">
@@ -1569,8 +2942,9 @@ function SupervisorsManagementView({
                     onChange={(e) => setSupForm({ ...supForm, role: e.target.value })}
                     className="w-full px-3 py-2 border rounded-xl bg-white"
                   >
-                    <option value={ROLES.CLASS_SUPERVISOR}>مشرف شُعبة</option>
-                    <option value={ROLES.GENERAL_SUPERVISOR}>المشرف العام</option>
+                    {assignableRoles.map(roleValue => (
+                      <option key={roleValue} value={roleValue}>{ROLE_LABELS[roleValue]}</option>
+                    ))}
                   </select>
                 </div>
                 <div>
@@ -1657,7 +3031,7 @@ function StudentEditModal({ student, classes, onClose, onSave }) {
 
   return (
     <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-      <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+      <div className="bg-white rounded-3xl max-w-md w-full p-4 md:p-6 shadow-2xl border border-slate-200 space-y-4">
         <div className="flex items-center justify-between border-b pb-3 border-slate-100">
           <h3 className="font-black text-slate-900 text-sm">تعديل بيانات الطالب</h3>
           <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-slate-600">
@@ -1736,7 +3110,7 @@ function StudentEditModal({ student, classes, onClose, onSave }) {
 // Component: StudentEnrollModal
 // ==========================================
 function StudentEnrollModal({ classes, currentUser, onClose, onEnroll }) {
-  const isGeneral = currentUser?.role === ROLES.GENERAL_SUPERVISOR || currentUser?.role === ROLES.IT_ADMIN;
+  const isGeneral = isManagementRole(currentUser?.role);
   const defaultClass = isGeneral ? classes[0]?.id : (currentUser?.assignedClassId || classes[0]?.id);
 
   const [name, setName] = useState('');
@@ -1769,7 +3143,7 @@ function StudentEnrollModal({ classes, currentUser, onClose, onEnroll }) {
 
   return (
     <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-      <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+      <div className="bg-white rounded-3xl max-w-md w-full p-4 md:p-6 shadow-2xl border border-slate-200 space-y-4">
         <div className="flex items-center justify-between border-b pb-3 border-slate-100">
           <h3 className="font-black text-slate-900 text-sm">تسجيل طالب جديد</h3>
           <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-slate-600">
@@ -1873,22 +3247,29 @@ function StudentPassportView({
   onSelectStudent,
   onUpdatePassport,
   isGeneralSupervisor,
+  isParent = false,
   activeCenterDays,
   onToggleCenterDay
 }) {
+  const { canViewPayments } = useAccess();
   // Multi-class filter state
+  const userSettings = useUserSettings();
   const [selectedClassIds, setSelectedClassIds] = useState(
-    isGeneralSupervisor ? ['all'] : (currentUser?.assignedClassId ? [currentUser.assignedClassId] : [])
+    isParent ? ['all']
+      : isGeneralSupervisor ? getDefaultClassFilter(userSettings.defaultClassId, classes)
+        : (currentUser?.assignedClassId ? [currentUser.assignedClassId] : [])
   );
 
-  // Sync class filter if role changes
+  // Sync class filter if role or the personal default section changes
   useEffect(() => {
-    if (isGeneralSupervisor) {
+    if (isParent) {
       setSelectedClassIds(['all']);
+    } else if (isGeneralSupervisor) {
+      setSelectedClassIds(getDefaultClassFilter(userSettings.defaultClassId, classes));
     } else {
       setSelectedClassIds(currentUser?.assignedClassId ? [currentUser.assignedClassId] : []);
     }
-  }, [isGeneralSupervisor, currentUser?.assignedClassId]);
+  }, [isGeneralSupervisor, currentUser?.assignedClassId, userSettings.defaultClassId]);
 
   const toggleClassFilter = (classId) => {
     if (classId === 'all') {
@@ -1908,7 +3289,7 @@ function StudentPassportView({
   const eligibleStudents = useMemo(() => {
     const visibleStudents = students.filter(s => ['approved', 'pending_approval'].includes(s.status));
     if (selectedClassIds.includes('all')) {
-      return isGeneralSupervisor
+      return isGeneralSupervisor || isParent
         ? visibleStudents
         : visibleStudents.filter(s => String(s.classId) === String(currentUser?.assignedClassId));
     }
@@ -1986,7 +3367,7 @@ function StudentPassportView({
   };
 
   const handleRubricChange = (day, fieldKey, val) => {
-    if (!activeStudent || !currentPage) return;
+    if (!activeStudent || !currentPage || isParent) return;
     const newPassport = JSON.parse(JSON.stringify(activeStudent.passport));
     const page = newPassport.sections[currentPage.sectionIndex]?.pages[currentPage.pageIndexInSec];
     if (page?.records) {
@@ -2003,7 +3384,7 @@ function StudentPassportView({
   };
 
   const handleSetFullRubric = (day) => {
-    if (!activeStudent || !currentPage) return;
+    if (!activeStudent || !currentPage || isParent) return;
     const newPassport = JSON.parse(JSON.stringify(activeStudent.passport));
     const page = newPassport.sections[currentPage.sectionIndex]?.pages[currentPage.pageIndexInSec];
     if (page?.records) {
@@ -2068,7 +3449,7 @@ function StudentPassportView({
   return (
     <div className="space-y-6">
       {/* Class Selector & Multiple Filter Bar */}
-      <div className="bg-white/95 backdrop-blur-md p-5 rounded-3xl border border-emerald-900/10 shadow-sm space-y-3.5">
+      <div className="bg-white/95 backdrop-blur-md p-4 md:p-6 rounded-3xl border border-emerald-900/10 shadow-sm space-y-3.5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-emerald-900 text-amber-300 flex items-center justify-center shadow-xs">
@@ -2076,9 +3457,9 @@ function StudentPassportView({
             </div>
             <div>
               <span className="text-xs font-black text-slate-800 block">
-                تصفية الشُعب القرآنية لعرض جوازات السفر
+                {isParent ? 'جوازات سفر أبنائي' : 'تصفية الشُعب القرآنية لعرض جوازات السفر'}
               </span>
-              <span className="text-[10px] text-slate-400">انقر لتحديد شُعبة أو عدة شُعب لعرض دفاتر طلابها</span>
+              <span className="text-[10px] text-slate-400">{isParent ? 'اختر ابنك لعرض دفتره وتسجيل صلواته' : 'انقر لتحديد شُعبة أو عدة شُعب لعرض دفاتر طلابها'}</span>
             </div>
           </div>
           <span className="text-xs text-emerald-900 font-bold bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200/60 font-mono">
@@ -2087,7 +3468,7 @@ function StudentPassportView({
         </div>
 
         {/* Multi-Select Pills for Classes */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className={`flex flex-wrap items-center gap-2 ${isParent ? 'hidden' : ''}`}>
           {isGeneralSupervisor && (
             <button
               type="button"
@@ -2135,9 +3516,9 @@ function StudentPassportView({
 
         {/* Student Selection Chips (Quick Multi-Switch) */}
         {eligibleStudents.length > 0 && (
-          <div className="pt-2.5 border-t border-slate-100">
-            <span className="text-[11px] text-slate-400 font-bold block mb-2">اختر طالباً لتصفح جوازه:</span>
-            <div className="flex flex-wrap items-center gap-1.5 max-h-36 overflow-y-auto pr-0.5">
+          <div className={`pt-2.5 ${isParent ? '' : 'border-t border-slate-100'}`}>
+            <span className="text-[11px] text-slate-500 font-bold block mb-2">{isParent ? 'اختر ابنك:' : 'اختر طالباً لتصفح جوازه:'}</span>
+            <div className="flex flex-wrap items-center gap-2 max-h-48 overflow-y-auto p-1">
               {eligibleStudents.map((st) => {
                 const isActive = activeStudent?.id === st.id;
                 const studentClass = classes.find(c => c.id === st.classId);
@@ -2148,7 +3529,7 @@ function StudentPassportView({
                     onClick={() => onSelectStudent(st.id)}
                     className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
                       isActive
-                        ? 'bg-amber-400 text-emerald-950 ring-2 ring-amber-500/50 shadow-md font-black scale-[1.02]'
+                        ? 'bg-amber-100 text-emerald-950 ring-2 ring-amber-400 font-black'
                         : 'bg-slate-100 text-slate-700 hover:bg-emerald-50 hover:text-emerald-900'
                     }`}
                   >
@@ -2168,7 +3549,7 @@ function StudentPassportView({
       </div>
 
       {!activeStudent ? (
-        <div className="bg-white p-16 rounded-3xl border border-slate-200 text-center text-slate-400">
+        <div className="bg-white p-8 md:p-16 rounded-3xl border border-slate-200 text-center text-slate-400">
           لا يوجد طلاب معتمدين مسجلين في الشُعب المحددة حالياً.
         </div>
       ) : (
@@ -2209,12 +3590,14 @@ function StudentPassportView({
                   <span className="text-[10px] text-emerald-300 block">المحفوظ</span>
                   <span className="text-sm font-black font-mono text-amber-300">{activeStudent.juzMemorized} أجزاء</span>
                 </div>
+                {canViewPayments && (
                 <div className="text-center px-3 py-1 bg-emerald-900/80 rounded-lg border border-emerald-700/50">
                   <span className="text-[10px] text-emerald-300 block">حالة الاشتراك</span>
                   <span className={`text-[11px] font-bold ${activeStudent.tuitionPaid ? 'text-emerald-300' : 'text-rose-300'}`}>
                     {activeStudent.tuitionPaid ? 'مسدد ✓' : 'غير مسدد'}
                   </span>
                 </div>
+                )}
                 <div className="text-center px-3 py-1 bg-emerald-900/80 rounded-lg border border-emerald-700/50">
                   <span className="text-[10px] text-emerald-300 block">ولي الأمر</span>
                   <span className="text-[11px] font-mono text-slate-200">{activeStudent.guardianPhone}</span>
@@ -2232,14 +3615,14 @@ function StudentPassportView({
               type="button"
               onClick={handlePrevPage}
               disabled={activeGlobalPageIndex === 0}
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-900/90 hover:bg-amber-400 hover:text-emerald-950 text-emerald-100 disabled:opacity-30 disabled:hover:bg-emerald-900 disabled:hover:text-emerald-100 disabled:cursor-not-allowed flex items-center gap-1.5 transition-all shadow-sm"
+              className="order-1 flex-1 justify-center md:order-none md:flex-none px-4 py-2 rounded-xl text-xs font-bold bg-emerald-900/90 hover:bg-amber-400 hover:text-emerald-950 text-emerald-100 disabled:opacity-30 disabled:hover:bg-emerald-900 disabled:hover:text-emerald-100 disabled:cursor-not-allowed flex items-center gap-1.5 transition-all shadow-sm"
             >
               <ChevronRight className="w-4 h-4" />
               <span>الصفحة السابقة</span>
             </button>
 
             {/* Sections Booklet Tabs (Pages 1-3, 4-6, 7-9) */}
-            <div className="flex flex-wrap items-center justify-center gap-2">
+            <div className="order-3 w-full md:order-none md:w-auto flex flex-wrap items-center justify-center gap-2">
               {isGeneralSupervisor && (
                 <div className="flex gap-1">
                   <button type="button" onClick={() => handleSectionCountChange(1)} className="px-2 py-1 rounded-xl bg-amber-400 text-emerald-950 text-[10px] font-black">+ إضافة قسم جديد</button>
@@ -2269,7 +3652,7 @@ function StudentPassportView({
                           key={pNum}
                           type="button"
                           onClick={() => setActiveGlobalPageIndex(idx)}
-                          className={`w-7 h-7 rounded-lg text-xs font-bold font-mono transition-all flex items-center justify-center ${
+                          className={`w-9 h-9 md:w-7 md:h-7 rounded-lg text-xs font-bold font-mono transition-all flex items-center justify-center ${
                             isActive
                               ? 'bg-amber-400 text-emerald-950 font-black shadow-md ring-2 ring-amber-300/50 scale-105'
                               : 'bg-emerald-900/70 text-emerald-200 hover:bg-emerald-800 hover:text-white'
@@ -2288,7 +3671,7 @@ function StudentPassportView({
               type="button"
               onClick={handleNextPage}
               disabled={activeGlobalPageIndex >= flatPages.length - 1}
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-900/90 hover:bg-amber-400 hover:text-emerald-950 text-emerald-100 disabled:opacity-30 disabled:hover:bg-emerald-900 disabled:hover:text-emerald-100 disabled:cursor-not-allowed flex items-center gap-1.5 transition-all shadow-sm"
+              className="order-2 flex-1 justify-center md:order-none md:flex-none px-4 py-2 rounded-xl text-xs font-bold bg-emerald-900/90 hover:bg-amber-400 hover:text-emerald-950 text-emerald-100 disabled:opacity-30 disabled:hover:bg-emerald-900 disabled:hover:text-emerald-100 disabled:cursor-not-allowed flex items-center gap-1.5 transition-all shadow-sm"
             >
               <span>الصفحة التالية</span>
               <ChevronLeft className="w-4 h-4" />
@@ -2299,13 +3682,13 @@ function StudentPassportView({
           {currentPage && (
             <div className="relative z-10 bg-[#fdfbf7] rounded-3xl border-2 border-amber-300/70 shadow-2xl overflow-hidden text-slate-800">
               {/* Paper Watermark / Header Motif */}
-              <div className="bg-gradient-to-r from-amber-50 via-emerald-50/50 to-amber-50 px-6 py-4 border-b border-amber-200/80 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
+              <div className="bg-gradient-to-r from-amber-50 via-emerald-50/50 to-amber-50 px-4 md:px-6 py-4 border-b border-amber-200/80 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex w-full flex-wrap items-center gap-3">
                   <div className="w-8 h-8 rounded-xl bg-emerald-900 text-amber-300 flex items-center justify-center font-black text-xs font-mono shadow-sm">
                     {currentPage.pageNumber}
                   </div>
-                  <div>
-                    <h3 className="text-sm font-black text-emerald-950 flex items-center gap-2">
+                  <div className="min-w-0 flex-1 basis-40">
+                    <h3 className="text-sm font-black text-emerald-950 flex flex-wrap items-center gap-x-2">
                       {isGeneralSupervisor ? (
                         <input
                           value={activeStudent.passport.sections[currentPage.sectionIndex]?.title || ''}
@@ -2324,17 +3707,17 @@ function StudentPassportView({
                         : 'معايير التقييم اليومي المعتمدة من المشرف (المجموع: 60 نقطة)'}
                     </p>
                   </div>
-                  <div className="flex flex-col items-end gap-1 text-[10px] font-bold text-emerald-900">
-                    <div className="flex items-center gap-1">
+                  <div className="flex w-full md:w-auto flex-col items-start md:items-end gap-1 text-[10px] font-bold text-emerald-900">
+                    <div className="flex w-full md:w-auto flex-wrap items-center gap-1.5">
                       <span>البداية</span>
-                      <input type="date" value={activeStudent.passport.sections[currentPage.sectionIndex]?.startDate || ''} onChange={e => {
+                      <input type="date" disabled={isParent} value={activeStudent.passport.sections[currentPage.sectionIndex]?.startDate || ''} onChange={e => {
                         const startDate = e.target.value;
                         const end = new Date(`${startDate}T00:00:00`);
                         end.setDate(end.getDate() + 7);
                         updatePassportSection(currentPage.sectionIndex, { startDate, endDate: end.toISOString().split('T')[0] });
-                      }} className="px-1 py-1 rounded-lg border border-amber-200 bg-white" />
+                      }} className="min-w-0 flex-1 md:flex-none px-1 py-1 rounded-lg border border-amber-200 bg-white" />
                       <span>النهاية</span>
-                      <input type="date" value={activeStudent.passport.sections[currentPage.sectionIndex]?.endDate || ''} onChange={e => updatePassportSection(currentPage.sectionIndex, { endDate: e.target.value })} className="px-1 py-1 rounded-lg border border-amber-200 bg-white" />
+                      <input type="date" disabled={isParent} value={activeStudent.passport.sections[currentPage.sectionIndex]?.endDate || ''} onChange={e => updatePassportSection(currentPage.sectionIndex, { endDate: e.target.value })} className="min-w-0 flex-1 md:flex-none px-1 py-1 rounded-lg border border-amber-200 bg-white" />
                     </div>
                     <span>{formatSectionPeriod(activeStudent.passport.sections[currentPage.sectionIndex]?.startDate, activeStudent.passport.sections[currentPage.sectionIndex]?.endDate)}</span>
                   </div>
@@ -2361,23 +3744,23 @@ function StudentPassportView({
                         <span className="font-black text-amber-900">دليل خيارات تسجيل الصلاة:</span>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <span className="inline-flex items-center gap-1.5 bg-emerald-600 text-white font-bold px-2.5 py-1 rounded-xl shadow-xs">
-                          <span className="w-4 h-4 rounded-full bg-white/20 flex items-center justify-center text-[10px]">①</span>
+                        <span className="inline-flex items-center gap-1.5 bg-emerald-100 text-emerald-900 border border-emerald-200 font-bold px-2.5 py-1.5 rounded-xl">
+                          <span className="w-5 h-5 rounded-full bg-white/80 flex items-center justify-center text-[10px]">①</span>
                           <span>المسجد (جماعة)</span>
                         </span>
-                        <span className="inline-flex items-center gap-1.5 bg-blue-600 text-white font-bold px-2.5 py-1 rounded-xl shadow-xs">
-                          <span className="w-4 h-4 rounded-full bg-white/20 flex items-center justify-center text-[10px]">②</span>
+                        <span className="inline-flex items-center gap-1.5 bg-sky-100 text-sky-900 border border-sky-200 font-bold px-2.5 py-1.5 rounded-xl">
+                          <span className="w-5 h-5 rounded-full bg-white/80 flex items-center justify-center text-[10px]">②</span>
                           <span>على وقتها بالبيت</span>
                         </span>
-                        <span className="inline-flex items-center gap-1.5 bg-rose-600 text-white font-bold px-2.5 py-1 rounded-xl shadow-xs">
-                          <span className="w-4 h-4 rounded-full bg-white/20 flex items-center justify-center text-[10px]">③</span>
+                        <span className="inline-flex items-center gap-1.5 bg-rose-100 text-rose-900 border border-rose-200 font-bold px-2.5 py-1.5 rounded-xl">
+                          <span className="w-5 h-5 rounded-full bg-white/80 flex items-center justify-center text-[10px]">③</span>
                           <span>فائتة / قضاء</span>
                         </span>
                       </div>
                     </div>
 
                     <div className="w-full overflow-x-auto -webkit-overflow-scrolling-touch rounded-2xl border border-amber-200/80 shadow-xs">
-                      <table className="w-full text-center text-xs">
+                      <table data-stack data-stack-title="0" className="w-full text-center text-xs rt-prayer">
                         <thead className="bg-[#f5ede0] text-emerald-950 font-black border-b border-amber-200">
                           <tr>
                             <th className="py-3 px-3 text-right">اليوم</th>
@@ -2406,7 +3789,7 @@ function StudentPassportView({
                                         onClick={() => handlePrayerChange(dIdx, p.key, 1)}
                                         className={`px-2 py-1 rounded-xl font-bold transition-all flex items-center gap-1 text-[11px] ${
                                           val === 1
-                                            ? 'bg-emerald-600 text-white shadow-xs font-black scale-105'
+                                            ? 'bg-emerald-100 text-emerald-900 ring-2 ring-emerald-500 font-black'
                                             : 'text-slate-600 hover:text-emerald-700 hover:bg-slate-200/70'
                                         }`}
                                         title="في المسجد جماعة"
@@ -2418,7 +3801,7 @@ function StudentPassportView({
                                         onClick={() => handlePrayerChange(dIdx, p.key, 2)}
                                         className={`px-2 py-1 rounded-xl font-bold transition-all flex items-center gap-1 text-[11px] ${
                                           val === 2
-                                            ? 'bg-blue-600 text-white shadow-xs font-black scale-105'
+                                            ? 'bg-sky-100 text-sky-900 ring-2 ring-sky-500 font-black'
                                             : 'text-slate-600 hover:text-blue-700 hover:bg-slate-200/70'
                                         }`}
                                         title="على وقتها في البيت"
@@ -2430,7 +3813,7 @@ function StudentPassportView({
                                         onClick={() => handlePrayerChange(dIdx, p.key, 3)}
                                         className={`w-6 h-6 rounded-xl font-bold transition-all flex items-center justify-center text-[11px] ${
                                           val === 3
-                                            ? 'bg-rose-600 text-white shadow-xs font-black scale-105'
+                                            ? 'bg-rose-100 text-rose-900 ring-2 ring-rose-400 font-black'
                                             : 'text-slate-400 hover:text-rose-700 hover:bg-rose-50'
                                         }`}
                                         title="فائتة أو قضاء"
@@ -2511,7 +3894,12 @@ function StudentPassportView({
 
                 {/* Pages 2, 3, 5, 6, 8, 9: Supervisor Evaluation Rubric */}
                 {currentPage.type === 'supervisor_rubric' && (
-                  <div className="space-y-4">
+                  <div className={`space-y-4 ${isParent ? 'pointer-events-none select-none' : ''}`}>
+                    {isParent && (
+                      <div className="rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs font-bold text-sky-900">
+                        هذه الصفحة تقييم المشرف وهي للعرض فقط. يمكنك تسجيل الصلوات من صفحات متابعة الصلاة.
+                      </div>
+                    )}
                     {isGeneralSupervisor && (
                       <CenterDaysControl
                         activeCenterDays={activeCenterDays}
@@ -2519,7 +3907,7 @@ function StudentPassportView({
                       />
                     )}
                     <div className="w-full overflow-x-auto -webkit-overflow-scrolling-touch rounded-2xl border border-amber-200/80 shadow-xs">
-                      <table className="w-full text-center text-xs">
+                      <table data-stack data-stack-title="0" data-stack-wide="7,8" className="w-full text-center text-xs rt-grid rt-cols-3 rt-rubric">
                         <thead className="bg-[#f5ede0] text-emerald-950 font-black border-b border-amber-200">
                           <tr>
                             <th className="py-3 px-3 text-right">اليوم</th>
@@ -2708,17 +4096,19 @@ function StudentPassportView({
 // Component: PassportAnalyticsView (With Multi-Class Filters)
 // ==========================================
 function PassportAnalyticsView({ students, classes, currentUser, isGeneralSupervisor, activeCenterDays }) {
+  const userSettings = useUserSettings();
   const [selectedClassIds, setSelectedClassIds] = useState(
-    isGeneralSupervisor ? ['all'] : (currentUser?.assignedClassId ? [currentUser.assignedClassId] : [])
+    isGeneralSupervisor ? getDefaultClassFilter(userSettings.defaultClassId, classes)
+      : (currentUser?.assignedClassId ? [currentUser.assignedClassId] : [])
   );
 
   useEffect(() => {
     if (isGeneralSupervisor) {
-      setSelectedClassIds(['all']);
+      setSelectedClassIds(getDefaultClassFilter(userSettings.defaultClassId, classes));
     } else {
       setSelectedClassIds(currentUser?.assignedClassId ? [currentUser.assignedClassId] : []);
     }
-  }, [isGeneralSupervisor, currentUser?.assignedClassId]);
+  }, [isGeneralSupervisor, currentUser?.assignedClassId, userSettings.defaultClassId]);
 
   const toggleClassFilter = (classId) => {
     if (classId === 'all') {
@@ -2820,7 +4210,7 @@ function PassportAnalyticsView({ students, classes, currentUser, isGeneralSuperv
 
   return (
     <div className="space-y-6">
-      <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs space-y-4">
+      <div className="bg-white p-4 md:p-6 rounded-3xl border border-slate-200/80 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
@@ -2892,7 +4282,7 @@ function PassportAnalyticsView({ students, classes, currentUser, isGeneralSuperv
 
       {activeStudentStats && (
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-          <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs">
+          <div className="bg-white p-4 md:p-6 rounded-3xl border border-slate-200 shadow-xs">
             <span className="text-xs text-slate-400 font-bold">مجموع النقاط</span>
             <div className="text-2xl font-black font-mono text-emerald-800 mt-1">
               {activeStudentStats.totalPoints}
@@ -2903,7 +4293,7 @@ function PassportAnalyticsView({ students, classes, currentUser, isGeneralSuperv
             </p>
           </div>
 
-          <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs">
+          <div className="bg-white p-4 md:p-6 rounded-3xl border border-slate-200 shadow-xs">
             <span className="text-xs text-slate-400 font-bold">صلوات المسجد</span>
             <div className="text-2xl font-black font-mono text-blue-600 mt-1">
               {activeStudentStats.mosqueCount}
@@ -2911,7 +4301,7 @@ function PassportAnalyticsView({ students, classes, currentUser, isGeneralSuperv
             <p className="text-[11px] text-slate-500 mt-1">صلاة في جماعة المسجد</p>
           </div>
 
-          <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs">
+          <div className="bg-white p-4 md:p-6 rounded-3xl border border-slate-200 shadow-xs">
             <span className="text-xs text-slate-400 font-bold">نسبة صلاة المسجد</span>
             <div className="text-2xl font-black font-mono text-amber-600 mt-1">
               {activeStudentStats.mosqueRate}%
@@ -2919,7 +4309,7 @@ function PassportAnalyticsView({ students, classes, currentUser, isGeneralSuperv
             <p className="text-[11px] text-slate-500 mt-1">من إجمالي الصلوات المؤداة</p>
           </div>
 
-          <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs">
+          <div className="bg-white p-4 md:p-6 rounded-3xl border border-slate-200 shadow-xs">
             <span className="text-xs text-slate-400 font-bold">الترتيب في القائمة</span>
             <div className="text-2xl font-black font-mono text-purple-600 mt-1">
               #{studentStatsList.findIndex(s => s.id === activeStudentStats.id) + 1}
@@ -2938,7 +4328,7 @@ function PassportAnalyticsView({ students, classes, currentUser, isGeneralSuperv
         </div>
 
         <div className="w-full overflow-x-auto -webkit-overflow-scrolling-touch">
-          <table className="w-full text-right text-xs">
+          <table data-stack data-stack-title="1" className="w-full text-right text-xs rt-grid">
             <thead className="bg-slate-100/80 text-slate-600 font-bold">
               <tr>
                 <th className="py-2.5 px-3 text-center">الترتيب</th>
@@ -2989,8 +4379,9 @@ function PassportAnalyticsView({ students, classes, currentUser, isGeneralSuperv
 // ==========================================
 function AttendanceRegister({ students, classes, currentUser, isGeneralSupervisor, onToggleAttendance, activeCenterDays, onToggleCenterDay }) {
   const [selectedDay, setSelectedDay] = useState(activeCenterDays[0]);
+  const userSettings = useUserSettings();
   const [selectedClassIds, setSelectedClassIds] = useState(
-    isGeneralSupervisor ? ['all'] : [currentUser?.assignedClassId || classes[0]?.id]
+    isGeneralSupervisor ? getDefaultClassFilter(userSettings.defaultClassId, classes) : [currentUser?.assignedClassId || classes[0]?.id]
   );
 
   useEffect(() => {
@@ -2999,11 +4390,11 @@ function AttendanceRegister({ students, classes, currentUser, isGeneralSuperviso
 
   useEffect(() => {
     if (isGeneralSupervisor) {
-      setSelectedClassIds(['all']);
+      setSelectedClassIds(getDefaultClassFilter(userSettings.defaultClassId, classes));
     } else {
       setSelectedClassIds(currentUser?.assignedClassId ? [currentUser.assignedClassId] : []);
     }
-  }, [isGeneralSupervisor, currentUser?.assignedClassId]);
+  }, [isGeneralSupervisor, currentUser?.assignedClassId, userSettings.defaultClassId]);
 
   const toggleClassFilter = (classId) => {
     if (classId === 'all') {
@@ -3057,7 +4448,7 @@ function AttendanceRegister({ students, classes, currentUser, isGeneralSuperviso
 
   return (
     <div className="space-y-6">
-      <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-4">
+      <div className="bg-white p-4 md:p-6 rounded-3xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
@@ -3165,7 +4556,7 @@ function AttendanceRegister({ students, classes, currentUser, isGeneralSuperviso
 
       <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-xs">
         <div className="w-full overflow-x-auto -webkit-overflow-scrolling-touch">
-          <table className="w-full text-center text-xs">
+          <table data-stack data-stack-title="0" data-stack-wide="1" className="w-full text-center text-xs rt-grid rt-cols-3">
             <thead className="bg-slate-100/80 text-slate-600 font-bold">
               <tr>
                 <th className="py-2.5 px-3 text-right">اسم الطالب</th>
@@ -3229,13 +4620,13 @@ function TuitionManagementView({ students, classes, onToggleTuition }) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-5 rounded-3xl border border-slate-200 shadow-xs">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 md:p-6 rounded-3xl border border-slate-200 shadow-xs">
         <div>
           <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
             <DollarSign className="w-5 h-5 text-emerald-800" />
             <span>الرسوم الشهرية وسندات القبض (15 د.أ شهرياً)</span>
           </h2>
-          <p className="text-xs text-slate-500 mt-1">خاص بالمشرف العام لمتابعة تحصيل الاشتراكات وإصدار الإيصالات.</p>
+          <p className="text-xs text-slate-500 mt-1">خاص بمسؤول المركز ومدير النظام لمتابعة تحصيل الاشتراكات وإصدار الإيصالات.</p>
         </div>
         <div className="flex items-center gap-4 text-xs font-bold font-mono">
           <div className="bg-emerald-50 text-emerald-900 px-3 py-1.5 rounded-2xl border border-emerald-200">
@@ -3249,7 +4640,7 @@ function TuitionManagementView({ students, classes, onToggleTuition }) {
 
       <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-xs">
         <div className="w-full overflow-x-auto -webkit-overflow-scrolling-touch">
-          <table className="w-full text-right text-xs">
+          <table data-stack data-stack-title="1" data-stack-wide="5" className="w-full text-right text-xs rt-grid">
             <thead className="bg-slate-100 text-slate-700 font-bold">
               <tr>
                 <th className="py-2.5 px-3">#</th>
@@ -3308,6 +4699,7 @@ function TuitionManagementView({ students, classes, onToggleTuition }) {
 // ==========================================
 function DashboardView({ students, classes, shifts, announcements, supervisors, currentUser, isGeneralSupervisor, activeCenterDays, setActiveTab, onCreateAnnouncement, onDeleteAnnouncement, onMarkAnnouncementRead, readAnnouncementIds, onSaveWelcomeDua, welcomeDua, onStartShift, onEndShift }) {
   const dates = formatLiveDates();
+  const { canViewPayments } = useAccess();
   const today = new Date().toISOString().split('T')[0];
   const weekday = new Intl.DateTimeFormat('ar-SA', { weekday: 'long' }).format(new Date());
   const approved = students.filter(student => student.status === 'approved');
@@ -3315,7 +4707,7 @@ function DashboardView({ students, classes, shifts, announcements, supervisors, 
   const sessionDay = activeCenterDays.includes(weekday) ? weekday : activeCenterDays[activeCenterDays.length - 1];
   const presentStudents = approved.filter(student => ['present', 'late'].includes(student.attendanceRecords?.[sessionDay]));
   const absentStudents = approved.filter(student => student.attendanceRecords?.[sessionDay] === 'absent');
-  const collectedAmount = approved.reduce((sum, student) => sum + (student.tuitionPaid ? Number(student.tuitionAmount) || 15 : 0), 0);
+  const collectedAmount = !canViewPayments ? 0 : approved.reduce((sum, student) => sum + (student.tuitionPaid ? Number(student.tuitionAmount) || 15 : 0), 0);
   const averageMemorized = approved.length
     ? (approved.reduce((sum, student) => sum + (Number(student.juzMemorized) || 0), 0) / approved.length).toFixed(1)
     : '0.0';
@@ -3331,7 +4723,7 @@ function DashboardView({ students, classes, shifts, announcements, supervisors, 
   const quickCards = [
     { id: 'attendance', label: 'سجل حضور وغياب الحلقة', description: 'رصد الحضور بنقرة واحدة، جدول أيام الدوام، والتبديل بين الشُعب.', icon: Calendar },
     { id: 'passport', label: 'جواز سفر الطالب والتقييم', description: 'متابعة الصلوات للأسبوع كاملاً، التسميع اليومي، وتحديد تواريخ الأقسام.', icon: BookOpen },
-    isGeneralSupervisor
+    canViewPayments
       ? { id: 'tuition', label: 'إدارة الرسوم والاشتراكات', description: 'متابعة التحصيل وإدارة الاشتراكات بالدينار الأردني.', icon: DollarSign }
       : { id: 'analytics', label: 'لوحة الإحصائيات والترتيب', description: 'تحليل أداء الطلاب ومتابعة لوحة الشرف.', icon: BarChart3 }
   ];
@@ -3349,9 +4741,9 @@ function DashboardView({ students, classes, shifts, announcements, supervisors, 
     <div className="space-y-6">
       <section className="bg-gradient-to-l from-emerald-950 via-emerald-900 to-teal-950 rounded-3xl p-6 sm:p-8 text-white shadow-xl flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-6">
         <div className="space-y-4">
-          <span className="inline-flex items-center gap-2 rounded-full bg-amber-400/15 border border-amber-300/30 px-3 py-1 text-xs font-bold text-amber-200"><Sparkles className="w-4 h-4" />{isGeneralSupervisor ? 'المشرف العام' : 'مشرف الحلقة'}</span>
+          <span className="inline-flex items-center gap-2 rounded-full bg-amber-400/15 border border-amber-300/30 px-3 py-1 text-xs font-bold text-amber-200"><Sparkles className="w-4 h-4" />{ROLE_LABELS[normalizeRole(currentUser?.role)] || 'مشرف الحلقة'}</span>
           <h2 className="text-2xl sm:text-3xl font-black">أهلاً وسهلاً بك، {currentUser?.name}</h2>
-          <p className="max-w-2xl text-sm leading-7 text-emerald-100">مرحباً بك في لوحة القيادة لمركز ريحان القرآني. يمكنك متابعة رصد الحضور، إدارة الاشتراكات بالدينار الأردني بدقة، وتعديل وتحديث الشُعب والكادر.</p>
+          <p className="max-w-2xl text-sm leading-7 text-emerald-100">مرحباً بك في لوحة القيادة لمركز ريحان القرآني. {canViewPayments ? 'يمكنك متابعة رصد الحضور، إدارة الاشتراكات بالدينار الأردني بدقة، وتعديل وتحديث الشُعب والكادر.' : 'يمكنك متابعة رصد الحضور وتعديل وتحديث الشُعب والكادر.'}</p>
           <div className="text-xs font-bold text-amber-200">{dates.hijri} · {dates.gregorian}</div>
         </div>
         <div className="bg-emerald-950/60 border border-emerald-700/60 rounded-2xl p-4 min-w-[280px] space-y-3">
@@ -3366,17 +4758,17 @@ function DashboardView({ students, classes, shifts, announcements, supervisors, 
           [Users, isGeneralSupervisor ? 'إجمالي طلاب المركز' : 'طلاب الشُعبة', `${approved.length} طالب`, `موزعين على ${isGeneralSupervisor ? classes.length : 1} شُعب`, 'text-emerald-800'],
           [CheckCircle2, 'حضور جلسة اليوم', `${presentStudents.length} طالب`, `جلسة ${sessionDay} (${today.slice(8, 10)}/${today.slice(5, 7)})`, 'text-emerald-600'],
           [XCircle, 'غياب جلسة اليوم', `${absentStudents.length} طالب`, `${absentStudents.length} طلاب في سجل الغياب`, 'text-rose-600'],
-          [isGeneralSupervisor ? DollarSign : BookOpen, isGeneralSupervisor ? 'الاشتراكات المحصلة' : 'متوسط أجزاء الحفظ في الشُعبة', isGeneralSupervisor ? `${collectedAmount} د.أ` : `${averageMemorized} جزء`, isGeneralSupervisor ? 'الرسم الثابت 15 د.أ شهرياً' : 'متوسط الأجزاء المحفوظة للطلاب', isGeneralSupervisor ? 'text-amber-600' : 'text-blue-600']
-        ].map(([Icon, label, value, note, color]) => <div key={label} className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs flex items-start gap-3"><div className={`rounded-2xl bg-slate-50 p-3 ${color}`}><Icon className="w-6 h-6" /></div><div><p className="text-xs text-slate-500 font-bold">{label}</p><strong className="block text-2xl font-black text-slate-900 mt-1">{value}</strong><span className="text-[11px] text-emerald-700 font-bold">{note}</span></div></div>)}
+          [canViewPayments ? DollarSign : BookOpen, canViewPayments ? 'الاشتراكات المحصلة' : 'متوسط أجزاء الحفظ في الشُعبة', canViewPayments ? `${collectedAmount} د.أ` : `${averageMemorized} جزء`, canViewPayments ? 'الرسم الثابت 15 د.أ شهرياً' : 'متوسط الأجزاء المحفوظة للطلاب', canViewPayments ? 'text-amber-600' : 'text-blue-600']
+        ].map(([Icon, label, value, note, color]) => <div key={label} className="bg-white rounded-3xl border border-slate-200 p-4 md:p-6 shadow-xs flex items-start gap-3"><div className={`rounded-2xl bg-slate-50 p-3 ${color}`}><Icon className="w-6 h-6" /></div><div><p className="text-xs text-slate-500 font-bold">{label}</p><strong className="block text-2xl font-black text-slate-900 mt-1">{value}</strong><span className="text-[11px] text-emerald-700 font-bold">{note}</span></div></div>)}
       </section>
-      {consecutiveAbsentStudents.length > 0 && <section className="bg-rose-50/90 border border-rose-200 rounded-3xl p-5"><div className="flex flex-wrap items-center justify-between gap-3"><h3 className="text-base font-black text-rose-900 flex items-center gap-2"><AlertCircle className="w-5 h-5" />تنبيه عاجل: طلاب تجاوزوا 3 أيام غياب متصل</h3><span className="rounded-full bg-rose-600 text-white px-3 py-1.5 text-xs font-black">{consecutiveAbsentStudents.length} طلاب بحاجة لمتابعة ولي الأمر</span></div><div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 mt-4">{consecutiveAbsentStudents.map(student => <div key={student.id} className="bg-white rounded-2xl p-3 border border-rose-100 flex items-center justify-between gap-2"><div><p className="font-black text-slate-900 text-sm">{student.name}</p><p className="text-[11px] text-slate-500 mt-1">هاتف: {student.guardianPhone || 'غير مسجل'}</p></div><span className="rounded-full bg-rose-100 text-rose-800 px-2 py-1 text-[11px] font-black">{student.consecutiveAbsences} أيام</span></div>)}</div></section>}
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-4">{quickCards.map(card => { const Icon = card.icon; return <button key={card.id} type="button" onClick={() => setActiveTab(card.id)} className="text-right bg-white rounded-3xl border border-slate-200 p-5 shadow-xs hover:-translate-y-0.5 hover:border-emerald-300 transition-all"><Icon className="w-6 h-6 text-emerald-800 mb-4" /><h3 className="font-black text-slate-900">{card.label}</h3><p className="text-xs text-slate-500 leading-6 mt-2">{card.description}</p></button>; })}</section>
-      {isGeneralSupervisor && <section className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs"><div className="flex items-center justify-between gap-3"><div><h3 className="font-black text-slate-900">دعاء الدخول للمركز</h3><p className="text-xs text-slate-500 mt-1">يظهر قبل الدخول إلى المنظومة.</p></div><button type="button" onClick={() => { setDraftDua(welcomeDua); setIsDuaEditing(true); }} className="px-3 py-2 rounded-xl bg-emerald-800 text-white text-xs font-bold">تعديل دعاء الدخول للمركز</button></div><p className="mt-3 text-sm text-emerald-900 leading-7">{welcomeDua}</p></section>}
+      {consecutiveAbsentStudents.length > 0 && <section className="bg-rose-50/90 border border-rose-200 rounded-3xl p-4 md:p-6"><div className="flex flex-wrap items-center justify-between gap-3"><h3 className="text-base font-black text-rose-900 flex items-center gap-2"><AlertCircle className="w-5 h-5" />تنبيه عاجل: طلاب تجاوزوا 3 أيام غياب متصل</h3><span className="rounded-full bg-rose-600 text-white px-3 py-1.5 text-xs font-black">{consecutiveAbsentStudents.length} طلاب بحاجة لمتابعة ولي الأمر</span></div><div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 mt-4">{consecutiveAbsentStudents.map(student => <div key={student.id} className="bg-white rounded-2xl p-3 border border-rose-100 flex items-center justify-between gap-2"><div><p className="font-black text-slate-900 text-sm">{student.name}</p><p className="text-[11px] text-slate-500 mt-1">هاتف: {student.guardianPhone || 'غير مسجل'}</p></div><span className="rounded-full bg-rose-100 text-rose-800 px-2 py-1 text-[11px] font-black">{student.consecutiveAbsences} أيام</span></div>)}</div></section>}
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-4">{quickCards.map(card => { const Icon = card.icon; return <button key={card.id} type="button" onClick={() => setActiveTab(card.id)} className="text-right bg-white rounded-3xl border border-slate-200 p-4 md:p-6 shadow-xs hover:-translate-y-0.5 hover:border-emerald-300 transition-all"><Icon className="w-6 h-6 text-emerald-800 mb-4" /><h3 className="font-black text-slate-900">{card.label}</h3><p className="text-xs text-slate-500 leading-6 mt-2">{card.description}</p></button>; })}</section>
+      {isGeneralSupervisor && <section className="bg-white rounded-3xl border border-slate-200 p-4 md:p-6 shadow-xs"><div className="flex items-center justify-between gap-3"><div><h3 className="font-black text-slate-900">دعاء الدخول للمركز</h3><p className="text-xs text-slate-500 mt-1">يظهر قبل الدخول إلى المنظومة.</p></div><button type="button" onClick={() => { setDraftDua(welcomeDua); setIsDuaEditing(true); }} className="px-3 py-2 rounded-xl bg-emerald-800 text-white text-xs font-bold">تعديل دعاء الدخول للمركز</button></div><p className="mt-3 text-sm text-emerald-900 leading-7">{welcomeDua}</p></section>}
       <div className="grid lg:grid-cols-3 gap-5">
-        {isGeneralSupervisor && <form onSubmit={submit} className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3"><h3 className="font-black">نشر تعميم أو ملاحظة</h3><input required placeholder="العنوان" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} className="w-full px-3 py-2 border rounded-xl" /><textarea required placeholder="المحتوى" value={form.content} onChange={e => setForm({ ...form, content: e.target.value })} className="w-full px-3 py-2 border rounded-xl min-h-24" /><select value={form.targetType} onChange={e => setForm({ ...form, targetType: e.target.value })} className="w-full px-3 py-2 border rounded-xl"><option value="all">تعميم عام لجميع المشرفين</option><option value="personal">ملاحظة خاصة</option></select>{form.targetType === 'personal' && <select required value={form.targetSupervisorId} onChange={e => setForm({ ...form, targetSupervisorId: e.target.value })} className="w-full px-3 py-2 border rounded-xl"><option value="">اختر المشرف</option>{supervisors.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>}<select value={form.priority} onChange={e => setForm({ ...form, priority: e.target.value })} className="w-full px-3 py-2 border rounded-xl"><option value="normal">عادي</option><option value="important">هام</option><option value="urgent">عاجل</option></select><button className="w-full py-2 rounded-xl bg-emerald-800 text-white font-bold">نشر</button></form>}
-        <div className={`${isGeneralSupervisor ? 'lg:col-span-2' : 'lg:col-span-3'} bg-white rounded-3xl border border-slate-200 p-5`}><h3 className="font-black mb-4">التعاميم والملاحظات الإدارية</h3><div className="space-y-3">{visible.map(item => <article key={item.id} className={`rounded-2xl border p-4 ${readAnnouncementIds.includes(item.id) ? 'border-slate-100' : 'border-amber-300 bg-amber-50/40'}`}><div className="flex justify-between gap-2"><h4 className="font-black">{item.title}</h4><div className="flex items-center gap-2"><span className="text-xs text-amber-700">{item.priority === 'urgent' ? 'عاجل' : item.priority === 'important' ? 'هام' : 'عادي'}</span>{!readAnnouncementIds.includes(item.id) && <span className="text-[10px] bg-rose-500 text-white rounded-full px-2 py-0.5 font-black">جديد ✨</span>}</div></div>{item.target_type === 'personal' && <span className="inline-block mt-1 text-[10px] bg-purple-100 text-purple-800 px-2 py-0.5 rounded-full">ملاحظة خاصة لك</span>}<p className="text-sm text-slate-600 mt-2 whitespace-pre-wrap">{item.content}</p><div className="flex items-center gap-3 mt-2">{!readAnnouncementIds.includes(item.id) && <button type="button" onClick={() => onMarkAnnouncementRead(item.id)} className="text-xs text-emerald-700 font-bold">تمت القراءة ✓</button>}{isGeneralSupervisor && <button type="button" onClick={() => onDeleteAnnouncement(item.id)} className="text-xs text-rose-700 font-bold">حذف</button>}</div></article>)}{visible.length === 0 && <p className="text-sm text-slate-400">لا توجد تعاميم حالياً.</p>}</div></div>
+        {isGeneralSupervisor && <form onSubmit={submit} className="bg-white rounded-3xl border border-slate-200 p-4 md:p-6 space-y-3"><h3 className="font-black">نشر تعميم أو ملاحظة</h3><input required placeholder="العنوان" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} className="w-full px-3 py-2 border rounded-xl" /><textarea required placeholder="المحتوى" value={form.content} onChange={e => setForm({ ...form, content: e.target.value })} className="w-full px-3 py-2 border rounded-xl min-h-24" /><select value={form.targetType} onChange={e => setForm({ ...form, targetType: e.target.value })} className="w-full px-3 py-2 border rounded-xl"><option value="all">تعميم عام لجميع المشرفين</option><option value="personal">ملاحظة خاصة</option></select>{form.targetType === 'personal' && <select required value={form.targetSupervisorId} onChange={e => setForm({ ...form, targetSupervisorId: e.target.value })} className="w-full px-3 py-2 border rounded-xl"><option value="">اختر المشرف</option>{supervisors.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>}<select value={form.priority} onChange={e => setForm({ ...form, priority: e.target.value })} className="w-full px-3 py-2 border rounded-xl"><option value="normal">عادي</option><option value="important">هام</option><option value="urgent">عاجل</option></select><button className="w-full py-2 rounded-xl bg-emerald-800 text-white font-bold">نشر</button></form>}
+        <div className={`${isGeneralSupervisor ? 'lg:col-span-2' : 'lg:col-span-3'} bg-white rounded-3xl border border-slate-200 p-4 md:p-6`}><h3 className="font-black mb-4">التعاميم والملاحظات الإدارية</h3><div className="space-y-3">{visible.map(item => <article key={item.id} className={`rounded-2xl border p-4 ${readAnnouncementIds.includes(item.id) ? 'border-slate-100' : 'border-amber-300 bg-amber-50/40'}`}><div className="flex justify-between gap-2"><h4 className="font-black">{item.title}</h4><div className="flex items-center gap-2"><span className="text-xs text-amber-700">{item.priority === 'urgent' ? 'عاجل' : item.priority === 'important' ? 'هام' : 'عادي'}</span>{!readAnnouncementIds.includes(item.id) && <span className="text-[10px] bg-rose-500 text-white rounded-full px-2 py-0.5 font-black">جديد ✨</span>}</div></div>{item.target_type === 'personal' && <span className="inline-block mt-1 text-[10px] bg-purple-100 text-purple-800 px-2 py-0.5 rounded-full">ملاحظة خاصة لك</span>}<p className="text-sm text-slate-600 mt-2 whitespace-pre-wrap">{item.content}</p><div className="flex items-center gap-3 mt-2">{!readAnnouncementIds.includes(item.id) && <button type="button" onClick={() => onMarkAnnouncementRead(item.id)} className="text-xs text-emerald-700 font-bold">تمت القراءة ✓</button>}{isGeneralSupervisor && <button type="button" onClick={() => onDeleteAnnouncement(item.id)} className="text-xs text-rose-700 font-bold">حذف</button>}</div></article>)}{visible.length === 0 && <p className="text-sm text-slate-400">لا توجد تعاميم حالياً.</p>}</div></div>
       </div>
-      {isDuaEditing && <div className="fixed inset-0 z-[80] bg-slate-950/60 flex items-center justify-center p-4"><form onSubmit={async event => { event.preventDefault(); await onSaveWelcomeDua(draftDua); setIsDuaEditing(false); }} className="bg-white rounded-3xl p-6 w-full max-w-lg space-y-4"><h3 className="font-black text-slate-900">تعديل دعاء الدخول للمركز</h3><textarea value={draftDua} onChange={event => setDraftDua(event.target.value)} required className="w-full min-h-32 rounded-2xl border border-slate-200 p-3 text-sm leading-7" /><div className="flex justify-end gap-2"><button type="button" onClick={() => setIsDuaEditing(false)} className="px-4 py-2 rounded-xl bg-slate-100 font-bold">إلغاء</button><button type="submit" className="px-4 py-2 rounded-xl bg-emerald-800 text-white font-bold">حفظ الدعاء</button></div></form></div>}
+      {isDuaEditing && <div className="fixed inset-0 z-[80] bg-slate-950/60 flex items-center justify-center p-4"><form onSubmit={async event => { event.preventDefault(); await onSaveWelcomeDua(draftDua); setIsDuaEditing(false); }} className="bg-white rounded-3xl p-4 md:p-6 w-full max-w-lg space-y-4"><h3 className="font-black text-slate-900">تعديل دعاء الدخول للمركز</h3><textarea value={draftDua} onChange={event => setDraftDua(event.target.value)} required className="w-full min-h-32 rounded-2xl border border-slate-200 p-3 text-sm leading-7" /><div className="flex justify-end gap-2"><button type="button" onClick={() => setIsDuaEditing(false)} className="px-4 py-2 rounded-xl bg-slate-100 font-bold">إلغاء</button><button type="submit" className="px-4 py-2 rounded-xl bg-emerald-800 text-white font-bold">حفظ الدعاء</button></div></form></div>}
     </div>
   );
 }
@@ -3432,7 +4824,7 @@ function StaffSelfAttendanceView({ currentUser, shifts, onStartShift, onEndShift
 
       return (
         <div className="space-y-6">
-          <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs">
+          <div className="bg-white rounded-3xl border border-slate-200 p-4 md:p-6 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div><h2 className="text-xl font-black text-emerald-950">الرئيسية والتعاميم</h2><p className="text-xs text-slate-500 mt-1">مرحباً {currentUser?.name || 'بك'} في لوحة مركز ريحان</p></div>
               <div className="text-left text-xs font-bold text-emerald-900"><div>{dates.hijri}</div><div className="text-slate-500 mt-1">{dates.gregorian}</div></div>
@@ -3444,10 +4836,10 @@ function StaffSelfAttendanceView({ currentUser, shifts, onStartShift, onEndShift
               ['عدد الشُعب', classes.length, Layers],
               ['نسبة الحضور اليوم', `${attendanceTotal ? Math.round(attendancePresent / attendanceTotal * 100) : 0}%`, Calendar],
               ['دوام المشرف الحالي', currentShift ? (currentShift.endTime ? 'منتهٍ' : 'جارٍ الآن') : 'غير مسجل', Clock]
-            ].map(([label, value, Icon]) => <div key={label} className="bg-white rounded-3xl border border-slate-200 p-5"><Icon className="w-5 h-5 text-emerald-800 mb-3" /><p className="text-xs text-slate-500">{label}</p><strong className="text-2xl font-black text-emerald-950">{value}</strong></div>)}
+            ].map(([label, value, Icon]) => <div key={label} className="bg-white rounded-3xl border border-slate-200 p-4 md:p-6"><Icon className="w-5 h-5 text-emerald-800 mb-3" /><p className="text-xs text-slate-500">{label}</p><strong className="text-2xl font-black text-emerald-950">{value}</strong></div>)}
           </div>
           <div className="grid lg:grid-cols-3 gap-5">
-            {isGeneralSupervisor && <form onSubmit={submit} className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
+            {isGeneralSupervisor && <form onSubmit={submit} className="bg-white rounded-3xl border border-slate-200 p-4 md:p-6 space-y-3">
               <h3 className="font-black text-slate-900">نشر تعميم أو ملاحظة</h3>
               <input required placeholder="عنوان التعميم" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} className="w-full px-3 py-2 border rounded-xl" />
               <textarea required placeholder="محتوى الرسالة" value={form.content} onChange={e => setForm({ ...form, content: e.target.value })} className="w-full px-3 py-2 border rounded-xl min-h-24" />
@@ -3455,7 +4847,7 @@ function StaffSelfAttendanceView({ currentUser, shifts, onStartShift, onEndShift
               <select value={form.priority} onChange={e => setForm({ ...form, priority: e.target.value })} className="w-full px-3 py-2 border rounded-xl"><option value="normal">عادي</option><option value="important">هام</option><option value="urgent">عاجل</option></select>
               <button className="w-full py-2 rounded-xl bg-emerald-800 text-white font-bold">نشر التعميم</button>
             </form>}
-            <div className={`${isGeneralSupervisor ? 'lg:col-span-2' : 'lg:col-span-3'} bg-white rounded-3xl border border-slate-200 p-5`}>
+            <div className={`${isGeneralSupervisor ? 'lg:col-span-2' : 'lg:col-span-3'} bg-white rounded-3xl border border-slate-200 p-4 md:p-6`}>
               <h3 className="font-black text-slate-900 mb-4">التعاميم والملاحظات الإدارية</h3>
               <div className="space-y-3">{visibleAnnouncements.map(item => <article key={item.id} className="rounded-2xl border border-slate-100 p-4"><div className="flex justify-between gap-2"><h4 className="font-black">{item.title}</h4><span className="text-[10px] font-bold text-amber-700">{item.priority === 'urgent' ? 'عاجل' : item.priority === 'important' ? 'هام' : 'عادي'}</span></div>{item.target_type === 'personal' && <span className="inline-block mt-1 text-[10px] bg-purple-100 text-purple-800 px-2 py-0.5 rounded-full">ملاحظة خاصة لك</span>}<p className="text-sm text-slate-600 mt-2 whitespace-pre-wrap">{item.content}</p>{isGeneralSupervisor && <button onClick={() => onDeleteAnnouncement(item.id)} className="text-xs text-rose-700 font-bold mt-2">حذف التعميم</button>}</article>)}{announcements.length === 0 && <p className="text-sm text-slate-400">لا توجد تعاميم حالياً.</p>}</div>
             </div>
@@ -3474,7 +4866,7 @@ function StaffSelfAttendanceView({ currentUser, shifts, onStartShift, onEndShift
 
   return (
     <div className="space-y-6">
-      <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-white p-4 md:p-6 rounded-3xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
             <Clock className="w-5 h-5 text-emerald-800" />
@@ -3495,7 +4887,7 @@ function StaffSelfAttendanceView({ currentUser, shifts, onStartShift, onEndShift
         </button>
       </div>
 
-      <div className="bg-white rounded-3xl border border-slate-200 p-8 text-center max-w-lg mx-auto space-y-5 shadow-xs">
+      <div className="bg-white rounded-3xl border border-slate-200 p-5 md:p-8 text-center max-w-lg mx-auto space-y-5 shadow-xs">
         <div className="w-16 h-16 rounded-full bg-emerald-50 text-emerald-800 flex items-center justify-center mx-auto">
           <Clock className="w-8 h-8" />
         </div>
@@ -3545,7 +4937,7 @@ function StaffSelfAttendanceView({ currentUser, shifts, onStartShift, onEndShift
 
       {isManualModalOpen && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-4 md:p-6 shadow-2xl border border-slate-200 space-y-4">
             <div className="flex items-center justify-between border-b pb-3 border-slate-100">
               <h3 className="font-black text-slate-900 text-sm">طلب تسجيل دوام يدوي</h3>
               <button type="button" onClick={() => setIsManualModalOpen(false)} className="p-1 text-slate-400 hover:text-slate-600">
@@ -3709,7 +5101,7 @@ function LoginScreen({ onLogin, error, isSubmitting }) {
 // Main Application Component
 // ==========================================
 export default function App() {
-  const [currentUser, setCurrentUser] = useState(null);
+  const [realUser, setCurrentUser] = useState(null);
   const [localSession, setLocalSession] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState('');
@@ -3721,6 +5113,7 @@ export default function App() {
   const [announcements, setAnnouncements] = useState([]);
   const [classSchedules, setClassSchedules] = useState([]);
   const [prayerTimes, setPrayerTimes] = useState([]);
+  const [parents, setParents] = useState([]);
   const [welcomeDua, setWelcomeDua] = useState(() => {
     try {
       return window.localStorage.getItem('rehan_welcome_dua') || DEFAULT_WELCOME_DUA;
@@ -3758,8 +5151,264 @@ export default function App() {
   const [editingStudent, setEditingStudent] = useState(null);
   const [confirmDeleteModal, setConfirmDeleteModal] = useState({ isOpen: false, item: null, type: null });
   const [isTrashModalOpen, setIsTrashModalOpen] = useState(false);
+  const [previewConfig, setPreviewConfig] = useState(null);
 
-  const isGeneralSupervisor = currentUser?.role === ROLES.GENERAL_SUPERVISOR || currentUser?.role === ROLES.IT_ADMIN;
+  const canPreview = PREVIEW_ROLES.includes(normalizeRole(realUser?.role));
+  const previewState = useMemo(() => (
+    canPreview ? resolvePreview(previewConfig, { supervisors, parents, students, classes }) : null
+  ), [canPreview, previewConfig, supervisors, parents, students, classes]);
+  const isPreviewing = Boolean(previewState);
+  const currentUser = previewState?.user || realUser;
+
+  const effectiveRole = normalizeRole(currentUser?.role);
+  const realRole = normalizeRole(realUser?.role);
+  // Management-level access (every section and student): system admin, center manager, general supervisor.
+  const isGeneralSupervisor = isManagementRole(effectiveRole);
+  const isParent = effectiveRole === ROLES.PARENT;
+  // Money is visible to the two finance roles only.
+  const canViewPayments = canRoleViewPayments(effectiveRole);
+
+  // Returns true (and tells the user) when a write must be blocked because preview mode is on.
+  const guardPreview = () => {
+    if (!isPreviewing) return false;
+    setActionError('');
+    setActionNotice(PREVIEW_BLOCKED_MESSAGE);
+    return true;
+  };
+
+  const handleStartPreview = (config) => {
+    setPreviewConfig(config);
+    setActiveTab('dashboard');
+    setIsEnrollModalOpen(false);
+    setEditingStudent(null);
+    setIsTrashModalOpen(false);
+    setConfirmDeleteModal({ isOpen: false, item: null, type: null });
+    setToastAnnouncement(null);
+    setActionError('');
+    setActionNotice('');
+  };
+  const handleEndPreview = () => handleStartPreview(null);
+
+  useEffect(() => {
+    if (actionNotice !== PREVIEW_BLOCKED_MESSAGE) return undefined;
+    const timer = window.setTimeout(() => setActionNotice(''), 2500);
+    return () => window.clearTimeout(timer);
+  }, [actionNotice]);
+
+  // ----- Access context + per-user settings (إعداداتي) -----
+  const accessValue = useMemo(() => {
+    const assignable = getAssignableRoles(effectiveRole);
+    return {
+      role: effectiveRole,
+      canViewPayments,
+      assignableRoles: assignable,
+      canManageRole: (target) => assignable.includes(normalizeRole(target)),
+      canDeleteSupervisor: (target) => canRoleDeleteSupervisor(effectiveRole, target)
+    };
+  }, [effectiveRole, canViewPayments]);
+
+  const [userSettings, setUserSettings] = useState(DEFAULT_USER_SETTINGS);
+  const [settingsReady, setSettingsReady] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [scheduleAlerts, setScheduleAlerts] = useState([]);
+  const [permissionBarDismissed, setPermissionBarDismissed] = useState(false);
+  const [notificationPermission, setNotificationPermission] = useState(() => (
+    typeof Notification === 'undefined' ? 'unsupported' : Notification.permission
+  ));
+  const userSettingsRef = useRef(userSettings);
+  userSettingsRef.current = userSettings;
+  const landingAppliedRef = useRef(null);
+
+  // Settings belong to the person who logged in (never to a previewed account).
+  useEffect(() => {
+    const userId = realUser?.id;
+    if (!userId) {
+      setSettingsReady(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setUserSettings(readLocalSettings(userId) || DEFAULT_USER_SETTINGS);
+    try {
+      setPermissionBarDismissed(window.localStorage.getItem(`rehan_notif_bar_dismissed_${userId}`) === '1');
+    } catch {
+      setPermissionBarDismissed(false);
+    }
+    (async () => {
+      try {
+        const { data, error } = await supabase.rpc('get_user_settings', { p_user_id: userId });
+        if (error) throw error;
+        if (!cancelled && data && typeof data === 'object' && Object.keys(data).length > 0) {
+          const remote = sanitizeSettings(data);
+          setUserSettings(remote);
+          writeLocalSettings(userId, remote);
+        }
+      } catch {
+        /* server settings not available (migration pending / offline): the local copy is used */
+      } finally {
+        if (!cancelled) setSettingsReady(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [realUser?.id]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-density', userSettings.density === 'large' ? 'large' : 'normal');
+  }, [userSettings.density]);
+
+  // Browsers only allow sound after a gesture: the first tap or key press unlocks it.
+  useEffect(() => {
+    const unlock = () => primeAudio();
+    window.addEventListener('pointerdown', unlock, { once: true });
+    window.addEventListener('keydown', unlock, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  const handleSaveSettings = async (nextSettings) => {
+    if (!realUser?.id) return;
+    const clean = sanitizeSettings(nextSettings);
+    setUserSettings(clean);
+    writeLocalSettings(realUser.id, clean);
+    try {
+      const { data, error } = await supabase.rpc('save_user_settings', { p_user_id: realUser.id, p_settings: clean });
+      if (error) throw error;
+      const result = Array.isArray(data) ? data[0] : data;
+      if (result && result.success === false) throw new Error(result.message || 'تعذر حفظ الإعدادات.');
+      setActionError('');
+      setActionNotice('تم حفظ إعداداتك.');
+    } catch (error) {
+      console.error('Failed to sync settings:', error);
+      setActionNotice('تم حفظ إعداداتك على هذا الجهاز، وتعذرت مزامنتها مع الخادم.');
+    }
+  };
+
+  const handleOpenSettings = () => {
+    if (isPreviewing) {
+      setActionError('');
+      setActionNotice('أنهِ وضع المعاينة أولاً لفتح إعداداتك.');
+      return;
+    }
+    setIsMobileMenuOpen(false);
+    setIsSettingsOpen(true);
+  };
+
+  const handleRequestNotificationPermission = async () => {
+    if (typeof Notification === 'undefined') return 'unsupported';
+    try {
+      const result = await Notification.requestPermission();
+      setNotificationPermission(result);
+      return result;
+    } catch {
+      return Notification.permission;
+    }
+  };
+
+  const handleDismissPermissionBar = () => {
+    setPermissionBarDismissed(true);
+    try {
+      window.localStorage.setItem(`rehan_notif_bar_dismissed_${realUser?.id}`, '1');
+    } catch {
+      /* ignore */
+    }
+  };
+
+  // ----- Section schedule reminders -----
+  const dismissScheduleAlert = (alertId) => {
+    setScheduleAlerts(previous => previous.filter(item => item.id !== alertId));
+  };
+
+  const handleScheduleAlert = (event) => {
+    const settings = userSettingsRef.current;
+    setScheduleAlerts(previous => [...previous.filter(item => item.id !== event.id), event].slice(-4));
+    window.setTimeout(() => dismissScheduleAlert(event.id), 30000);
+    if (settings.soundEnabled && !event.silent) playChime();
+    if (settings.browserNotifications) {
+      showSystemNotification(`${event.className}: ${event.title}`, {
+        body: event.body,
+        tag: event.id,
+        silent: event.silent
+      });
+    }
+  };
+
+  // A regular supervisor is reminded about their own section; management about every section
+  // (or only their default section when one is chosen in إعداداتي).
+  const reminderClassIds = realRole === ROLES.CLASS_SUPERVISOR
+    ? (realUser?.assignedClassId ? [realUser.assignedClassId] : [])
+    : (userSettings.defaultClassId !== 'all' ? [userSettings.defaultClassId] : null);
+
+  useScheduleReminders({
+    enabled: Boolean(realUser?.id) && realRole !== ROLES.PARENT && !isLoading,
+    userId: realUser?.id,
+    schedules: classSchedules,
+    classes,
+    classIds: reminderClassIds,
+    settings: userSettings,
+    onAlert: handleScheduleAlert
+  });
+
+  const showPermissionBar = notificationPermission === 'default'
+    && userSettings.notificationsEnabled
+    && userSettings.browserNotifications
+    && !permissionBarDismissed
+    && realRole !== ROLES.PARENT
+    && !isLoading;
+
+  // Document-level RTL + Arabic language, and iOS safe-area support.
+  useEffect(() => {
+    document.documentElement.lang = 'ar';
+    document.documentElement.dir = 'rtl';
+    const viewport = document.querySelector('meta[name="viewport"]');
+    const content = viewport?.getAttribute('content') || '';
+    if (viewport && !content.includes('viewport-fit')) {
+      viewport.setAttribute('content', `${content}, viewport-fit=cover`);
+    }
+  }, []);
+
+  // Mobile card layout for tables: copy each column heading onto its cells so the
+  // CSS in index.css can show "heading: value" when a row is rendered as a card.
+  useEffect(() => {
+    const root = document.getElementById('root');
+    if (!root) return undefined;
+    let frame = 0;
+
+    const labelTables = () => {
+      frame = 0;
+      root.querySelectorAll('table[data-stack]').forEach(table => {
+        const headers = Array.from(table.querySelectorAll('thead th')).map(th => (th.textContent || '').trim());
+        const titleIndex = table.getAttribute('data-stack-title');
+        const wideIndexes = (table.getAttribute('data-stack-wide') || '').split(',').filter(Boolean);
+        table.querySelectorAll('tbody > tr').forEach(row => {
+          Array.from(row.children).forEach((cell, index) => {
+            if (cell.tagName !== 'TD') return;
+            if ((cell as HTMLTableCellElement).colSpan > 1) {
+              if (!cell.hasAttribute('data-full')) cell.setAttribute('data-full', '');
+              return;
+            }
+            const label = headers[index] || '';
+            if (cell.getAttribute('data-label') !== label) cell.setAttribute('data-label', label);
+            const isTitle = titleIndex !== null && String(index) === titleIndex;
+            if (isTitle !== cell.hasAttribute('data-title')) cell.toggleAttribute('data-title', isTitle);
+            const isWide = wideIndexes.includes(String(index));
+            if (isWide !== cell.hasAttribute('data-wide')) cell.toggleAttribute('data-wide', isWide);
+          });
+        });
+      });
+    };
+
+    const schedule = () => {
+      if (!frame) frame = window.requestAnimationFrame(labelTables);
+    };
+    const observer = new MutationObserver(schedule);
+    observer.observe(root, { childList: true, subtree: true });
+    schedule();
+    return () => {
+      observer.disconnect();
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, []);
   const liveDates = formatLiveDates();
 
   useEffect(() => {
@@ -3789,7 +5438,7 @@ export default function App() {
   }, [currentUser?.id]);
 
   useEffect(() => {
-    if (!currentUser) return undefined;
+    if (!currentUser || currentUser.role === ROLES.PARENT || isPreviewing) return undefined;
     const channel = supabase.channel('announcements-channel')
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'announcements' }, payload => {
         const item = payload.new;
@@ -3802,12 +5451,12 @@ export default function App() {
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [currentUser?.id, currentUser?.supervisorId]);
+  }, [currentUser?.id, currentUser?.supervisorId, isPreviewing]);
 
-  const visibleAnnouncements = useMemo(() => announcements.filter(item => (
+  const visibleAnnouncements = useMemo(() => isParent ? [] : announcements.filter(item => (
     item.target_type === 'all'
     || String(item.target_supervisor_id) === String(currentUser?.supervisorId)
-  )), [announcements, currentUser?.supervisorId]);
+  )), [announcements, currentUser?.supervisorId, isParent]);
 
   const unreadAnnouncements = useMemo(
     () => visibleAnnouncements.filter(item => !readAnnouncementIds.includes(item.id)),
@@ -3815,6 +5464,7 @@ export default function App() {
   );
 
   useEffect(() => {
+    if (isPreviewing) return;
     const importantUnread = unreadAnnouncements.find(item => (
       item.priority === 'important'
       || item.priority === 'urgent'
@@ -3824,6 +5474,7 @@ export default function App() {
   }, [unreadAnnouncements.length]);
 
   const markAnnouncementRead = (id) => {
+    if (guardPreview()) return;
     if (!currentUser?.id || readAnnouncementIds.includes(id)) return;
     const next = [...readAnnouncementIds, id];
     setReadAnnouncementIds(next);
@@ -3832,6 +5483,7 @@ export default function App() {
   };
 
   const saveWelcomeDua = async (dua) => {
+    if (guardPreview()) return;
     const normalizedDua = dua.trim();
     if (!normalizedDua || !isGeneralSupervisor) return;
     try {
@@ -3852,6 +5504,7 @@ export default function App() {
   }, [activeCenterDays]);
 
   const handleToggleCenterDay = (day) => {
+    if (guardPreview()) return;
     if (!isGeneralSupervisor || !ALL_WEEK_DAYS.includes(day)) return;
     if (activeCenterDays.includes(day) && activeCenterDays.length === 1) return;
     const nextDays = activeCenterDays.includes(day)
@@ -3870,6 +5523,7 @@ export default function App() {
   };
 
   const handleSaveClassSchedule = async (schedule) => {
+    if (guardPreview()) return;
     if (!isGeneralSupervisor) return;
     const payload = {
       class_id: schedule.classId,
@@ -3896,6 +5550,7 @@ export default function App() {
   };
 
   const handleSavePrayerTimes = async (entries) => {
+    if (guardPreview()) return;
     if (!isGeneralSupervisor) return;
     try {
       const { data, error } = await supabase.from('prayer_times').upsert(entries, { onConflict: 'prayer_date' }).select();
@@ -3925,11 +5580,12 @@ export default function App() {
         const restoredUser = {
           id: parsedUser.id,
           name: parsedUser.full_name || parsedUser.name || '',
-          role: parsedUser.role || '',
+          role: normalizeRole(parsedUser.role),
           roleTitle: parsedUser.role_title
             || parsedUser.roleTitle
-            || (parsedUser.role === ROLES.GENERAL_SUPERVISOR ? 'المشرف العام' : 'مشرف شُعبة'),
-          assignedClassId: parsedUser.assigned_class_id || parsedUser.assignedClassId || null
+            || getDefaultRoleTitle(parsedUser.role),
+          assignedClassId: parsedUser.assigned_class_id || parsedUser.assignedClassId || null,
+          studentIds: Array.isArray(parsedUser.studentIds) ? parsedUser.studentIds : []
         };
         setCurrentUser(restoredUser);
         setLocalSession({ ...parsedUser, ...restoredUser });
@@ -3957,7 +5613,7 @@ export default function App() {
       if (error) throw error;
       const result = Array.isArray(data) ? data[0] : data;
       if (!result?.success) {
-        setAuthError('اسم المستخدم أو كلمة المرور غير صحيحة');
+        setAuthError(result?.message || 'اسم المستخدم أو كلمة المرور غير صحيحة');
         return;
       }
 
@@ -3965,12 +5621,13 @@ export default function App() {
         id: result.id,
         name: result.name || result.full_name || '',
         username: result.username || normalizedIdentifier,
-        role: result.role || '',
+        role: normalizeRole(result.role),
         roleTitle: result.role_title
           || result.roleTitle
-          || (result.role === ROLES.GENERAL_SUPERVISOR ? 'المشرف العام' : 'مشرف شُعبة'),
+          || getDefaultRoleTitle(result.role),
         assignedClassId: result.assigned_class_id || result.assignedClassId || null,
         supervisorId: result.supervisor_id || null,
+        studentIds: Array.isArray(result.student_ids) ? result.student_ids : [],
         signedInAt: new Date().toISOString()
       };
       window.localStorage.setItem('rehan_current_user', JSON.stringify(loggedUser));
@@ -3987,6 +5644,7 @@ export default function App() {
   const handleLogout = async () => {
     try {
       window.localStorage.removeItem('rehan_current_user');
+      setPreviewConfig(null);
       setLocalSession(null);
       setCurrentUser(null);
       setClasses([]);
@@ -4068,10 +5726,22 @@ export default function App() {
       }
       const loadedCenterDays = normalizeCenterDays(centerSettingsData?.active_days);
 
+      let parentsData = [];
+      if (isManagementRole(localSession.role)) {
+        const { data: parentsResult, error: parentsError } = await supabase.rpc('list_parents');
+        if (parentsError) {
+          console.error('Failed to load parent accounts:', parentsError);
+        } else {
+          parentsData = Array.isArray(parentsResult) ? parentsResult : [];
+        }
+      }
+
       const formattedClasses = (classesData || []).map(mapClassRow).filter(classItem => !classItem.isDeleted);
       const allSupervisors = (supervisorsData || []).map(mapSupervisorRow);
       const formattedSupervisors = allSupervisors.filter(supervisor => !supervisor.isDeleted);
-      const formattedStudents = (studentsData || []).map(mapStudentRow);
+      const formattedStudents = (studentsData || []).map(mapStudentRow).map(student => (
+        canRoleViewPayments(localSession.role) ? student : { ...student, tuitionPaid: null, tuitionAmount: null }
+      ));
       const formattedShifts = (shiftsData || []).map(row => mapShiftRow(row, allSupervisors));
 
       if (formattedSupervisors.length === 0) {
@@ -4087,11 +5757,12 @@ export default function App() {
       setAnnouncements(announcementsData || []);
       setClassSchedules((schedulesData || []).map(mapScheduleRow));
       setPrayerTimes((prayerTimesData || []).map(mapPrayerTimeRow));
+      setParents(parentsData);
       if (loadedCenterDays) {
         setActiveCenterDays(loadedCenterDays);
       }
 
-      const linkedSupervisor = formattedSupervisors.find(supervisor => (
+      const linkedSupervisor = localSession.role === ROLES.PARENT ? null : formattedSupervisors.find(supervisor => (
         (localSession.supervisorId && String(supervisor.id) === String(localSession.supervisorId))
         || (supervisor.userId && String(supervisor.userId) === String(localSession.id))
         || (localSession.name && supervisor.name.trim() === localSession.name.trim())
@@ -4106,8 +5777,13 @@ export default function App() {
           : {})
       };
       setCurrentUser(loadedUser);
-      if (formattedStudents.length > 0) {
-        setActiveStudentId(formattedStudents[0].id);
+      const initialStudent = localSession.role === ROLES.PARENT
+        ? formattedStudents.find(student => (
+            (localSession.studentIds || []).map(String).includes(String(student.id)) && student.status === 'approved'
+          ))
+        : formattedStudents[0];
+      if (initialStudent) {
+        setActiveStudentId(initialStudent.id);
       }
     };
 
@@ -4145,7 +5821,8 @@ export default function App() {
   }, [students, currentUser, isGeneralSupervisor]);
 
   const handleEnrollStudent = async (formData) => {
-    const isGeneral = currentUser?.role === ROLES.GENERAL_SUPERVISOR || currentUser?.role === ROLES.IT_ADMIN;
+    if (guardPreview()) return;
+    const isGeneral = isManagementRole(currentUser?.role);
     const enrolledClass = classes.find(classItem => String(classItem.id) === String(formData.classId));
     const passport = isGeneral ? createInitialPassport(enrolledClass?.sectionsCount) : null;
     const studentPayload = {
@@ -4181,6 +5858,7 @@ export default function App() {
   };
 
   const handleApproveStudent = async (studentId) => {
+    if (guardPreview()) return;
     if (!isGeneralSupervisor) return;
     const targetStudent = students.find(st => st.id === studentId);
     if (!targetStudent) return;
@@ -4202,6 +5880,7 @@ export default function App() {
   };
 
   const handleUpdateStudent = async (updatedStudent) => {
+    if (guardPreview()) return;
     try {
       const { error } = await supabase
         .from('students')
@@ -4226,14 +5905,16 @@ export default function App() {
   };
 
   const handlePromptDeleteStudent = (student) => {
+    if (guardPreview()) return;
     if (!isGeneralSupervisor) return;
     setConfirmDeleteModal({ isOpen: true, item: student, type: 'student' });
   };
 
   const handlePromptDeleteSupervisor = (supervisor) => {
+    if (guardPreview()) return;
     if (!isGeneralSupervisor) return;
-    if (supervisor.role === ROLES.GENERAL_SUPERVISOR || supervisor.roleTitle === 'المشرف العام') {
-      setActionError('محظور: لا يمكن حذف حساب المشرف العام لأسباب أمنية.');
+    if (!canRoleDeleteSupervisor(effectiveRole, supervisor)) {
+      setActionError('محظور: هذا حساب إداري محمي. غيّر دوره أولاً ثم احذفه.');
       return;
     }
     if (supervisors.length <= 1) return;
@@ -4241,18 +5922,19 @@ export default function App() {
   };
 
   const handlePromptDeleteClass = (classItem) => {
+    if (guardPreview()) return;
     if (!isGeneralSupervisor) return;
     setConfirmDeleteModal({ isOpen: true, item: classItem, type: 'class' });
   };
 
   const handleConfirmMoveToTrash = async () => {
+    if (guardPreview()) return;
     const { item, type } = confirmDeleteModal;
     if (!item) return;
 
     try {
-      if (type === 'supervisor'
-        && (item.role === ROLES.GENERAL_SUPERVISOR || item.roleTitle === 'المشرف العام')) {
-        setActionError('محظور: لا يمكن حذف حساب المشرف العام لأسباب أمنية.');
+      if (type === 'supervisor' && !canRoleDeleteSupervisor(effectiveRole, item)) {
+        setActionError('محظور: هذا حساب إداري محمي. غيّر دوره أولاً ثم احذفه.');
         return;
       }
       if (type === 'student') {
@@ -4312,6 +5994,7 @@ export default function App() {
   };
 
   const handleRestoreFromTrash = async (trashId) => {
+    if (guardPreview()) return;
     const entry = trashItems.find(t => t.id === trashId);
     if (!entry) return;
 
@@ -4351,6 +6034,7 @@ export default function App() {
   };
 
   const handlePermanentDelete = async (trashId) => {
+    if (guardPreview()) return;
     const entry = trashItems.find(t => t.id === trashId);
     if (!entry) return;
 
@@ -4363,11 +6047,13 @@ export default function App() {
         if (hasLinkedShifts) {
           throw new Error('لا يمكن الحذف النهائي لأن للمشرف سجلات دوام مرتبطة. تمت المحافظة على السجلات.');
         }
-        const { error } = await supabase
-          .from('supervisors')
-          .delete()
-          .eq('id', entry.data.id);
+        // The RPC removes the supervisor AND their login account (a bare table delete leaves the login behind).
+        const { data: deleteResult, error } = await supabase.rpc('permanently_delete_supervisor', {
+          p_supervisor_id: entry.data.id
+        });
         if (error) throw error;
+        const deleteOutcome = Array.isArray(deleteResult) ? deleteResult[0] : deleteResult;
+        if (!deleteOutcome?.success) throw new Error(deleteOutcome?.message || 'تعذر حذف المشرف نهائياً.');
       } else if (entry.type === 'class') {
         const { data: linkedStudents, error: linkedStudentsError } = await supabase
           .from('students')
@@ -4397,6 +6083,7 @@ export default function App() {
   };
 
   const handleAddClass = async (classData) => {
+    if (guardPreview()) return;
     try {
       const { data, error } = await supabase
         .from('classes')
@@ -4418,6 +6105,7 @@ export default function App() {
   };
 
   const handleUpdateClass = async (updatedClass) => {
+    if (guardPreview()) return;
     try {
       const { error } = await supabase
         .from('classes')
@@ -4442,6 +6130,7 @@ export default function App() {
   };
 
   const handleCreateAnnouncement = async (announcement) => {
+    if (guardPreview()) return;
     if (!isGeneralSupervisor) return;
     try {
       const { data, error } = await supabase.from('announcements').insert([{
@@ -4460,6 +6149,7 @@ export default function App() {
   };
 
   const handleDeleteAnnouncement = async (announcementId) => {
+    if (guardPreview()) return;
     if (!isGeneralSupervisor) return;
     try {
       const { error } = await supabase.from('announcements').update({ is_deleted: true }).eq('id', announcementId);
@@ -4471,13 +6161,19 @@ export default function App() {
   };
 
   const handleAddSupervisor = async (supData) => {
+    if (guardPreview()) return false;
+    if (!getAssignableRoles(effectiveRole).includes(normalizeRole(supData.role))) {
+      setActionNotice('');
+      setActionError('لا تملك صلاحية إنشاء حساب بهذا الدور.');
+      return false;
+    }
     try {
       const { data, error } = await supabase.rpc('register_new_supervisor', {
         p_name: supData.name,
         p_username: supData.username.trim(),
         p_password: supData.password,
         p_role: supData.role,
-        p_role_title: supData.role === ROLES.GENERAL_SUPERVISOR ? 'المشرف العام' : 'مشرف شُعبة',
+        p_role_title: getDefaultRoleTitle(supData.role),
         p_class_id: supData.assignedClassId || null,
         p_phone: supData.phone || null,
         p_national_id: supData.nationalId || null,
@@ -4506,6 +6202,19 @@ export default function App() {
   };
 
   const handleUpdateSupervisor = async (updatedSup) => {
+    if (guardPreview()) return;
+    const previousSup = supervisors.find(item => item.id === updatedSup.id);
+    const assignable = getAssignableRoles(effectiveRole);
+    const isSelf = previousSup && String(previousSup.id) === String(currentUser?.supervisorId);
+    const roleChanged = Boolean(previousSup) && normalizeRole(previousSup.role) !== normalizeRole(updatedSup.role);
+    const allowed = Boolean(previousSup) && (isSelf
+      ? !roleChanged
+      : assignable.includes(normalizeRole(previousSup.role)) && assignable.includes(normalizeRole(updatedSup.role)));
+    if (!allowed) {
+      setActionNotice('');
+      setActionError('لا تملك صلاحية تعديل هذا الحساب أو تغيير دوره.');
+      return;
+    }
     try {
       const { error } = await supabase
         .from('supervisors')
@@ -4521,6 +6230,17 @@ export default function App() {
         })
         .eq('id', updatedSup.id);
       if (error) throw error;
+      if (roleChanged) {
+        // Login reads the role from app_users, so both tables must change together.
+        const { data: roleResult, error: roleError } = await supabase.rpc('set_supervisor_role', {
+          p_supervisor_id: updatedSup.id,
+          p_role: normalizeRole(updatedSup.role),
+          p_role_title: updatedSup.roleTitle
+        });
+        if (roleError) throw roleError;
+        const roleOutcome = Array.isArray(roleResult) ? roleResult[0] : roleResult;
+        if (roleOutcome && roleOutcome.success === false) throw new Error(roleOutcome.message || 'تعذر تحديث دور الحساب.');
+      }
       if (updatedSup.userId) {
         const { error: appUserError } = await supabase
           .from('app_users')
@@ -4535,25 +6255,35 @@ export default function App() {
   };
 
   const handleUpdatePassport = async (studentId, newPassport) => {
+    if (guardPreview()) return;
     const targetStudent = students.find(st => st.id === studentId);
+    const isOwnChild = isParent && (currentUser?.studentIds || []).map(String).includes(String(studentId));
     const canUpdate = targetStudent
       && targetStudent.status === 'approved'
-      && (isGeneralSupervisor || String(targetStudent.classId) === String(currentUser?.assignedClassId));
+      && (
+        isGeneralSupervisor
+        || isOwnChild
+        || (!isParent && String(targetStudent.classId) === String(currentUser?.assignedClassId))
+      );
     if (!canUpdate) return;
+    const passportToSave = isOwnChild
+      ? mergeParentPrayerEdits(targetStudent.passport, newPassport)
+      : newPassport;
 
     try {
       const { error } = await supabase
         .from('students')
-        .update({ passport_data: newPassport })
+        .update({ passport_data: passportToSave })
         .eq('id', studentId);
       if (error) throw error;
-      setStudents(prev => prev.map(st => (st.id === studentId ? { ...st, passport: newPassport } : st)));
+      setStudents(prev => prev.map(st => (st.id === studentId ? { ...st, passport: passportToSave } : st)));
     } catch (error) {
       reportActionError('تعذر حفظ جواز الطالب:', error);
     }
   };
 
   const handleToggleAttendance = async (studentId, day, requestedStatus) => {
+    if (guardPreview()) return;
     const attendanceStatuses = ['present', 'absent', 'excused', 'late'];
     const targetStudent = students.find(st => st.id === studentId);
     if (!targetStudent
@@ -4586,6 +6316,8 @@ export default function App() {
   };
 
   const handleToggleTuition = async (studentId) => {
+    if (guardPreview()) return;
+    if (!canViewPayments) return;
     const targetStudent = students.find(st => st.id === studentId);
     if (!targetStudent) return;
     const nextPaidStatus = !targetStudent.tuitionPaid;
@@ -4610,6 +6342,7 @@ export default function App() {
   };
 
   const handleStartShift = async () => {
+    if (guardPreview()) return;
     if (!currentUser?.supervisorId) {
       setActionError('تعذر بدء الدوام: لا يوجد مشرف مرتبط بحساب الدخول.');
       return;
@@ -4647,6 +6380,7 @@ export default function App() {
   };
 
   const handleEndShift = async (shiftId) => {
+    if (guardPreview()) return;
     const activeShift = shifts.find(sh => sh.id === shiftId);
     if (!activeShift) return;
     const now = new Date();
@@ -4669,6 +6403,7 @@ export default function App() {
   };
 
   const handleSubmitManualShift = async (manualData) => {
+    if (guardPreview()) return;
     const [sH, sM] = manualData.startTime.split(':').map(Number);
     const [eH, eM] = manualData.endTime.split(':').map(Number);
     const duration = (eH * 60 + eM) - (sH * 60 + sM);
@@ -4702,6 +6437,7 @@ export default function App() {
   };
 
   const handleApproveShift = async (shiftId) => {
+    if (guardPreview()) return;
     if (!isGeneralSupervisor) return;
     try {
       const { error } = await supabase
@@ -4716,6 +6452,7 @@ export default function App() {
   };
 
   const handleUpdateShift = async (updatedShift) => {
+    if (guardPreview()) return;
     if (!isGeneralSupervisor) return;
     try {
       const { error } = await supabase
@@ -4734,7 +6471,58 @@ export default function App() {
     }
   };
 
+  const handleCreateParent = async (parentData) => {
+    if (guardPreview()) return false;
+    if (!isGeneralSupervisor) return false;
+    try {
+      const { data, error } = await supabase.rpc('register_parent_account', {
+        p_name: parentData.name,
+        p_username: parentData.username,
+        p_password: parentData.password,
+        p_student_ids: parentData.studentIds
+      });
+      if (error) throw error;
+      const result = Array.isArray(data) ? data[0] : data;
+      if (!result?.success) {
+        setActionNotice('');
+        setActionError(result?.message || 'تعذر إنشاء حساب ولي الأمر.');
+        return false;
+      }
+      setParents(prev => [...prev, result.parent]);
+      setActionError('');
+      setActionNotice('تم إنشاء حساب ولي الأمر بنجاح.');
+      return true;
+    } catch (error) {
+      reportActionError('تعذر إنشاء حساب ولي الأمر:', error);
+      return false;
+    }
+  };
+
+  const handleToggleParent = async (parentId, isActive) => {
+    if (guardPreview()) return;
+    if (!isGeneralSupervisor) return;
+    try {
+      const { data, error } = await supabase.rpc('set_parent_active', {
+        p_user_id: parentId,
+        p_is_active: isActive
+      });
+      if (error) throw error;
+      const result = Array.isArray(data) ? data[0] : data;
+      if (!result?.success) throw new Error(result?.message || 'تعذر تحديث الحساب.');
+      setParents(prev => prev.map(item => item.id === parentId ? { ...item, is_active: isActive } : item));
+    } catch (error) {
+      reportActionError('تعذر تحديث حساب ولي الأمر:', error);
+    }
+  };
+
   const navItems = useMemo(() => {
+    if (isParent) {
+      return [
+        { id: 'dashboard', label: 'الرئيسية والتنبيهات', mobileLabel: 'الرئيسية', icon: BookOpen },
+        { id: 'passport', label: 'جواز سفر ابني وتسجيل الصلاة', icon: BookOpen },
+        { id: 'analytics', label: 'إحصاء الشعبة', icon: Award }
+      ];
+    }
     const items = [
       { id: 'dashboard', label: 'الرئيسية والتعاميم', mobileLabel: 'الرئيسية', icon: BookOpen },
       { id: 'passport', label: 'جواز سفر الطالب', icon: BookOpen },
@@ -4749,12 +6537,42 @@ export default function App() {
 
     if (isGeneralSupervisor) {
       items.push({ id: 'supervisors', label: 'شؤون المشرفين والدوام', icon: Shield });
-      items.push({ id: 'tuition', label: 'الرسوم وسندات القبض', icon: DollarSign });
+      items.push({ id: 'parents', label: 'حسابات أولياء الأمور', icon: Users });
+      if (canViewPayments) items.push({ id: 'tuition', label: 'الدفع والأمور المالية', icon: DollarSign });
       items.push({ id: 'trash', label: 'سلة المهملات والمحذوفات', icon: Trash2 });
     }
 
     return items;
-  }, [isGeneralSupervisor]);
+  }, [isGeneralSupervisor, isParent, canViewPayments]);
+
+  // Tabs pinned to the phone's bottom bar; everything else lives in the "المزيد" menu.
+  const bottomNavItems = ['dashboard', 'passport', 'analytics', 'self_attendance']
+    .map(tabId => navItems.find(tab => tab.id === tabId))
+    .filter(Boolean);
+
+  useEffect(() => {
+    if (isParent && !PARENT_TABS.includes(activeTab)) setActiveTab('dashboard');
+  }, [isParent, activeTab]);
+
+  useEffect(() => {
+    if (activeTab === 'tuition' && !canViewPayments) setActiveTab('dashboard');
+  }, [activeTab, canViewPayments]);
+
+  // Apply the personal landing tab (and a parent's default child) once after each login.
+  useEffect(() => {
+    if (!realUser?.id) {
+      landingAppliedRef.current = null;
+      return;
+    }
+    if (isLoading || !settingsReady || isPreviewing || landingAppliedRef.current === realUser.id) return;
+    landingAppliedRef.current = realUser.id;
+    const wanted = userSettings.defaultTab;
+    if (wanted && wanted !== 'dashboard' && navItems.some(item => item.id === wanted)) setActiveTab(wanted);
+    if (realRole === ROLES.PARENT && userSettings.defaultChildId
+      && (realUser.studentIds || []).map(String).includes(String(userSettings.defaultChildId))) {
+      setActiveStudentId(userSettings.defaultChildId);
+    }
+  }, [realUser?.id, isLoading, settingsReady, isPreviewing, navItems, userSettings.defaultTab, userSettings.defaultChildId]);
 
   if (authLoading) {
     return (
@@ -4793,8 +6611,8 @@ export default function App() {
 
   if (isLoading) {
     return (
-      <div dir="rtl" className="min-h-screen bg-white flex items-center justify-center p-4 animate-fadeIn">
-        <div className="bg-white rounded-3xl border border-slate-200 shadow-xl p-8 max-w-sm w-full mx-auto text-center space-y-4">
+      <div dir="rtl" className="min-h-screen bg-[#F4F6F8] flex items-center justify-center p-4 animate-fadeIn">
+        <div className="bg-white rounded-3xl border border-slate-200 shadow-xl p-5 md:p-8 max-w-sm w-full mx-auto text-center space-y-4">
           <p className="text-emerald-900 text-lg font-black tracking-wide">بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ</p>
           <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-900 text-amber-300 flex items-center justify-center shadow-md">
             <BookOpen className="w-7 h-7" />
@@ -4811,8 +6629,8 @@ export default function App() {
 
   if (loadError) {
     return (
-      <div dir="rtl" className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="bg-white rounded-3xl border border-rose-200 shadow-sm p-8 text-center space-y-4 max-w-md">
+      <div dir="rtl" className="min-h-screen bg-slate-50 flex items-center justify-center p-4 md:p-6">
+        <div className="bg-white rounded-3xl border border-rose-200 shadow-sm p-5 md:p-8 text-center space-y-4 max-w-md">
           <AlertCircle className="w-10 h-10 mx-auto text-rose-600" />
           <h1 className="text-base font-black text-slate-900">تعذر تحميل بيانات المركز</h1>
           <p className="text-xs leading-6 text-slate-600">{loadError}</p>
@@ -4829,13 +6647,15 @@ export default function App() {
   }
 
   return (
+    <AccessContext.Provider value={accessValue}>
+    <UserSettingsContext.Provider value={userSettings}>
     <div
       dir="rtl"
-      className="min-h-screen bg-slate-50 text-slate-800 font-sans pb-24 md:pb-12 [&_input]:bg-white [&_input]:text-slate-900 [&_select]:bg-white [&_select]:text-slate-900"
+      className="min-h-screen bg-[#F4F6F8] text-slate-800 font-sans leading-relaxed overflow-x-clip pb-24 md:pb-12 [&_input]:bg-white [&_input]:text-slate-900 [&_select]:bg-white [&_select]:text-slate-900"
       style={{ colorScheme: 'light' }}
     >
       {actionNotice && (
-        <div className="fixed top-4 left-4 right-4 md:left-auto md:right-4 md:max-w-md z-[70] rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 shadow-lg">
+        <div className={`fixed ${isPreviewing ? 'top-28' : 'top-4'} left-4 right-4 md:left-auto md:right-4 md:max-w-md z-[70] rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 shadow-lg`}>
           <div className="flex items-start gap-3">
             <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
             <p className="flex-1 leading-6">{actionNotice}</p>
@@ -4846,7 +6666,7 @@ export default function App() {
         </div>
       )}
       {actionError && (
-        <div className="fixed top-4 left-4 right-4 md:left-auto md:right-4 md:max-w-md z-[70] rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 shadow-lg">
+        <div className={`fixed ${isPreviewing ? 'top-28' : 'top-4'} left-4 right-4 md:left-auto md:right-4 md:max-w-md z-[70] rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 shadow-lg`}>
           <div className="flex items-start gap-3">
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
             <p className="flex-1 leading-6">{actionError}</p>
@@ -4861,34 +6681,56 @@ export default function App() {
           </div>
         </div>
       )}
-      <header className="bg-emerald-950 text-white shadow-lg sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="sticky top-0 z-40">
+        {isPreviewing && (
+          <div role="status" className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-amber-600 bg-amber-400 px-4 py-2 text-emerald-950 shadow-md">
+            <div className="flex flex-wrap items-center gap-2 text-sm font-black">
+              <Eye className="h-5 w-5 shrink-0" />
+              <span>وضع المعاينة: تشاهد الشاشة الآن كـ {previewState.roleLabel} {previewState.accountLabel}</span>
+              <span className="rounded-full bg-emerald-950/10 px-2 py-0.5 text-xs font-bold">للقراءة فقط</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleEndPreview}
+              className="flex min-h-11 items-center gap-1.5 rounded-xl bg-emerald-950 px-4 text-xs font-black text-amber-300 hover:bg-emerald-900 md:min-h-9"
+            >
+              <X className="h-4 w-4" />
+              <span>إنهاء المعاينة</span>
+            </button>
+          </div>
+        )}
+      <header className="bg-emerald-950 text-white shadow-lg">
+        <div className="w-full px-3 py-2 md:px-4 md:py-3 flex items-center justify-between gap-2 md:flex-wrap md:gap-3">
           <button
             type="button"
             onClick={() => setActiveTab('dashboard')}
-            className="flex items-center gap-3 text-right cursor-pointer"
+            className="flex min-w-0 flex-1 items-center gap-2.5 md:flex-none md:gap-3 text-right cursor-pointer"
             aria-label="الانتقال إلى الصفحة الرئيسية"
           >
-            <div className="w-10 h-10 rounded-2xl bg-amber-400 text-emerald-950 flex items-center justify-center font-black shadow-md">
+            <div className="w-10 h-10 shrink-0 rounded-2xl bg-amber-400 text-emerald-950 flex items-center justify-center font-black shadow-md">
               <BookOpen className="w-6 h-6" />
             </div>
-            <div>
-              <h1 className="text-base font-black tracking-tight text-amber-300">مركز ريحان القرآني</h1>
-              <p className="text-[11px] text-emerald-300">منظومة الإدارة وجواز سفر الطالب التفاعلي</p>
-              <p className="text-[10px] text-amber-200 mt-1">{liveDates.hijri} · {liveDates.gregorian}</p>
+            <div className="min-w-0">
+              <h1 className="truncate text-base font-black text-amber-300">مركز ريحان القرآني</h1>
+              <p className="hidden md:block text-[11px] text-emerald-300">منظومة الإدارة وجواز سفر الطالب التفاعلي</p>
+              <p className="hidden md:block text-[10px] text-amber-200 mt-1">{liveDates.hijri} · {liveDates.gregorian}</p>
+              <p className="md:hidden truncate text-[11px] text-amber-200">{liveDates.hijri}</p>
             </div>
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
+            <button type="button" onClick={handleOpenSettings} className="hidden md:block min-h-11 min-w-11 rounded-xl bg-emerald-900 text-emerald-100 hover:bg-emerald-800" aria-label="إعداداتي" title="إعداداتي">
+              <Settings className="mx-auto w-5 h-5" />
+            </button>
             <button type="button" onClick={() => { setActiveTab('dashboard'); setToastAnnouncement(null); }} className="relative min-h-11 min-w-11 rounded-xl bg-emerald-900 text-emerald-100 hover:bg-emerald-800" aria-label="الإشعارات">
               <Bell className="mx-auto w-5 h-5" />
               {unreadAnnouncements.length > 0 && <span className="absolute -top-1 -left-1 min-w-5 h-5 px-1 rounded-full animate-pulse bg-rose-500 text-white text-[10px] font-black flex items-center justify-center">{unreadAnnouncements.length}</span>}
             </button>
-            <div className="bg-emerald-900/80 px-3 py-2 rounded-2xl border border-emerald-800">
-              <p className="text-xs font-bold text-amber-300">
-                {currentUser?.roleTitle || (currentUser?.role === ROLES.GENERAL_SUPERVISOR ? 'المشرف العام' : 'مشرف شُعبة')}
+            <div className="hidden sm:block min-w-0 max-w-[9rem] md:max-w-none bg-emerald-900/80 px-2.5 py-1.5 md:px-3 md:py-2 rounded-2xl border border-emerald-800">
+              <p className="truncate text-[11px] md:text-xs font-bold text-amber-300">
+                {realUser?.roleTitle || getDefaultRoleTitle(realUser?.role)}
               </p>
-              <p className="text-[10px] text-emerald-200">{currentUser?.name || currentUser?.full_name || 'المشرف'}</p>
+              <p className="truncate text-[11px] md:text-[10px] text-emerald-200">{realUser?.name || realUser?.full_name || 'المشرف'}</p>
             </div>
 
             <div className="hidden md:flex items-center gap-2">
@@ -4919,7 +6761,8 @@ export default function App() {
                 <span>خروج</span>
               </button>
 
-              <button
+              {!isParent && (
+<button
                 type="button"
                 onClick={() => setIsEnrollModalOpen(true)}
                 className="min-h-11 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-amber-400 hover:bg-amber-300 text-emerald-950 flex items-center gap-1.5 shadow-sm transition-all"
@@ -4927,6 +6770,7 @@ export default function App() {
                 <UserPlus className="w-4 h-4" />
                 <span>تسجيل طالب جديد</span>
               </button>
+)}
             </div>
 
             <button
@@ -4942,7 +6786,7 @@ export default function App() {
         </div>
 
         <div
-          className="hidden md:flex items-center gap-1 overflow-x-auto max-w-7xl mx-auto px-4 py-2 border-t border-emerald-900/60 scrollbar-none [&::-webkit-scrollbar]:hidden"
+          className="hidden md:flex items-center gap-1 overflow-x-auto w-full px-4 py-2 border-t border-emerald-900/60 scrollbar-none [&::-webkit-scrollbar]:hidden"
           style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
         >
           {navItems.map((tab) => {
@@ -4972,7 +6816,20 @@ export default function App() {
             );
           })}
         </div>
+        {canPreview && (
+          <div className="hidden md:block w-full border-t border-emerald-900/60 px-4 py-2">
+            <PreviewSwitcher
+              previewConfig={previewState ? previewConfig : null}
+              supervisors={supervisors}
+              classes={classes}
+              parents={parents}
+              students={students}
+              onChange={handleStartPreview}
+            />
+          </div>
+        )}
       </header>
+      </div>
       {toastAnnouncement && <div className="fixed top-20 left-4 right-4 md:left-auto md:w-[28rem] z-[70] bg-white border border-amber-300 shadow-xl rounded-2xl p-4"><div className="flex items-start gap-3"><p className="flex-1 font-black text-slate-900">🔔 لديك رسالة / تعميم جديد من الإدارة: {toastAnnouncement.title}</p><button type="button" onClick={() => setToastAnnouncement(null)} className="min-h-11 min-w-11 rounded-xl text-slate-500 hover:bg-slate-100" aria-label="إغلاق الإشعار"><X className="mx-auto w-4 h-4" /></button></div><div className="flex gap-3 mt-3"><button type="button" onClick={() => { setActiveTab('dashboard'); setToastAnnouncement(null); }} className="text-xs font-bold text-emerald-700">عرض الرسالة</button><button type="button" onClick={() => markAnnouncementRead(toastAnnouncement.id)} className="text-xs font-bold text-slate-500">تحديد كمقروء</button></div></div>}
 
       {isMobileMenuOpen && (
@@ -4988,7 +6845,8 @@ export default function App() {
               <div>
                 <p className="text-sm font-black text-amber-300">قائمة النظام</p>
                 <p className="text-[11px] text-emerald-200">
-                  {currentUser?.roleTitle || (currentUser?.role === ROLES.GENERAL_SUPERVISOR ? 'المشرف العام' : 'مشرف شُعبة')}
+                  {realUser?.roleTitle || getDefaultRoleTitle(realUser?.role)}
+                  {realUser?.name ? ` · ${realUser.name}` : ''}
                 </p>
               </div>
               <button
@@ -5000,6 +6858,18 @@ export default function App() {
                 <X className="mx-auto w-5 h-5" />
               </button>
             </div>
+            {canPreview && (
+              <div className="mb-3 rounded-2xl border border-emerald-800 bg-emerald-900/50 p-3">
+                <PreviewSwitcher
+                  previewConfig={previewState ? previewConfig : null}
+                  supervisors={supervisors}
+                  classes={classes}
+                  parents={parents}
+                  students={students}
+                  onChange={handleStartPreview}
+                />
+              </div>
+            )}
             <div className="space-y-1">
               {navItems.map((tab) => {
                 const Icon = tab.icon;
@@ -5016,7 +6886,7 @@ export default function App() {
                       }
                       setIsMobileMenuOpen(false);
                     }}
-                    className={`w-full min-h-11 px-3 rounded-xl flex items-center gap-3 text-right text-sm ${
+                    className={`w-full min-h-12 px-3 rounded-xl flex items-center gap-3 text-right text-sm ${
                       isActive ? 'bg-amber-400 text-emerald-950 font-black' : 'text-emerald-100 hover:bg-emerald-900/70'
                     }`}
                   >
@@ -5025,7 +6895,8 @@ export default function App() {
                   </button>
                 );
               })}
-              <button
+              {!isParent && (
+<button
                 type="button"
                 onClick={() => {
                   setIsEnrollModalOpen(true);
@@ -5036,13 +6907,22 @@ export default function App() {
                 <UserPlus className="w-5 h-5 shrink-0" />
                 <span>تسجيل طالب جديد</span>
               </button>
+)}
+              <button
+                type="button"
+                onClick={handleOpenSettings}
+                className="w-full min-h-12 px-3 rounded-xl flex items-center gap-3 text-right text-sm font-bold text-emerald-100 hover:bg-emerald-900"
+              >
+                <Settings className="w-5 h-5 shrink-0" />
+                <span>إعداداتي</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {
                   setIsMobileMenuOpen(false);
                   handleLogout();
                 }}
-                className="w-full min-h-11 px-3 rounded-xl flex items-center gap-3 text-right text-sm font-bold text-rose-700 hover:bg-rose-50"
+                className="w-full min-h-12 px-3 rounded-xl flex items-center gap-3 text-right text-sm font-bold text-rose-200 hover:bg-rose-900/40"
               >
                 <LogOut className="w-5 h-5 shrink-0" />
                 <span>تسجيل الخروج</span>
@@ -5052,7 +6932,10 @@ export default function App() {
         </div>
       )}
 
-      <main className="max-w-7xl mx-auto px-3 sm:px-4 pt-4 pb-28 md:pb-10 space-y-6">
+      <main className="w-full min-w-0 overflow-x-clip px-3 sm:px-4 lg:px-8 pt-3 md:pt-4 pb-28 md:pb-10 space-y-4 md:space-y-6">
+        {showPermissionBar && (
+          <NotificationPermissionBar onEnable={handleRequestNotificationPermission} onDismiss={handleDismissPermissionBar} />
+        )}
         {isGeneralSupervisor && pendingStudents.length > 0 && (
           <div className="bg-amber-50 border border-amber-200 p-4 rounded-3xl flex flex-wrap items-center justify-between gap-3 shadow-xs">
             <div className="flex items-center gap-3">
@@ -5087,7 +6970,17 @@ export default function App() {
         )}
 
         {/* Tab Views */}
-        {activeTab === 'dashboard' && (
+        {activeTab === 'dashboard' && isParent && (
+          <ParentHomeView
+            kids={roleScopedStudents}
+            allStudents={students}
+            classes={classes}
+            activeCenterDays={activeCenterDays}
+            currentUser={currentUser}
+            onOpenPassport={(id) => { setActiveStudentId(id); setActiveTab('passport'); }}
+          />
+        )}
+        {activeTab === 'dashboard' && !isParent && (
           <DashboardView
             students={roleScopedStudents}
             classes={classes}
@@ -5117,12 +7010,22 @@ export default function App() {
             onSelectStudent={(id) => setActiveStudentId(id)}
             onUpdatePassport={handleUpdatePassport}
             isGeneralSupervisor={isGeneralSupervisor}
+            isParent={isParent}
             activeCenterDays={activeCenterDays}
             onToggleCenterDay={handleToggleCenterDay}
           />
         )}
 
-        {activeTab === 'analytics' && (
+        {activeTab === 'analytics' && isParent && (
+          <ParentClassStatsView
+            kids={roleScopedStudents}
+            allStudents={students}
+            classes={classes}
+            activeCenterDays={activeCenterDays}
+          />
+        )}
+
+        {activeTab === 'analytics' && !isParent && (
           <PassportAnalyticsView
             students={roleScopedStudents}
             classes={classes}
@@ -5173,11 +7076,21 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'tuition' && isGeneralSupervisor && (
+        {activeTab === 'tuition' && canViewPayments && (
           <TuitionManagementView
             students={students}
             classes={classes}
             onToggleTuition={handleToggleTuition}
+          />
+        )}
+
+        {activeTab === 'parents' && isGeneralSupervisor && (
+          <ParentsManagementView
+            parents={parents}
+            students={students}
+            classes={classes}
+            onCreateParent={handleCreateParent}
+            onToggleParent={handleToggleParent}
           />
         )}
 
@@ -5213,10 +7126,8 @@ export default function App() {
         aria-label="التنقل السريع"
         className="fixed bottom-0 left-0 right-0 z-40 bg-emerald-950 border-t border-emerald-800/80 shadow-[0_-4px_20px_rgba(0,0,0,0.3)] md:hidden px-2 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]"
       >
-        <div className="grid grid-cols-5 gap-1 max-w-lg mx-auto">
-          {['dashboard', 'passport', 'analytics', 'self_attendance']
-            .map(tabId => navItems.find(tab => tab.id === tabId))
-            .filter(Boolean)
+        <div className="grid gap-1 max-w-lg mx-auto" style={{ gridTemplateColumns: `repeat(${bottomNavItems.length + 1}, minmax(0, 1fr))` }}>
+          {bottomNavItems
             .map(tab => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
@@ -5226,7 +7137,7 @@ export default function App() {
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
                   aria-current={isActive ? 'page' : undefined}
-                  className={`min-h-11 rounded-xl text-[10px] font-bold flex flex-col items-center justify-center gap-0.5 transition-all ${
+                  className={`min-h-14 rounded-xl text-[11px] font-bold flex flex-col items-center justify-center gap-0.5 transition-all ${
                     isActive ? 'bg-amber-400 text-emerald-950 font-black shadow-md' : 'text-emerald-200 hover:bg-emerald-900 hover:text-white'
                   }`}
                 >
@@ -5239,7 +7150,7 @@ export default function App() {
             type="button"
             onClick={() => setIsMobileMenuOpen(true)}
             aria-label="فتح قائمة النظام"
-            className="min-h-11 rounded-xl text-[10px] font-bold flex flex-col items-center justify-center gap-0.5 text-emerald-200 hover:bg-emerald-900 hover:text-white"
+            className="min-h-14 rounded-xl text-[11px] font-bold flex flex-col items-center justify-center gap-0.5 text-emerald-200 hover:bg-emerald-900 hover:text-white"
           >
             <Menu className="w-5 h-5" />
             <span>المزيد</span>
@@ -5267,7 +7178,7 @@ export default function App() {
 
       {confirmDeleteModal.isOpen && confirmDeleteModal.item && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-slate-200 space-y-4 text-center">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-4 md:p-6 shadow-2xl border border-slate-200 space-y-4 text-center">
             <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-600 mx-auto flex items-center justify-center">
               <Trash2 className="w-7 h-7" />
             </div>
@@ -5319,7 +7230,7 @@ export default function App() {
 
       {isTrashModalOpen && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-4 md:p-6 shadow-2xl border border-slate-200 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
                 <div className="w-9 h-9 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center">
@@ -5412,6 +7323,23 @@ export default function App() {
           </div>
         </div>
       )}
+      <ScheduleAlertStack alerts={scheduleAlerts} onDismiss={dismissScheduleAlert} lowered={isPreviewing} />
+      {isSettingsOpen && (
+        <MySettingsModal
+          settings={userSettings}
+          role={realRole}
+          navItems={navItems}
+          classes={classes}
+          kids={roleScopedStudents}
+          assignedClass={classes.find(item => String(item.id) === String(realUser?.assignedClassId))}
+          permission={notificationPermission}
+          onRequestPermission={handleRequestNotificationPermission}
+          onSave={handleSaveSettings}
+          onClose={() => setIsSettingsOpen(false)}
+        />
+      )}
     </div>
+    </UserSettingsContext.Provider>
+    </AccessContext.Provider>
   );
 }
