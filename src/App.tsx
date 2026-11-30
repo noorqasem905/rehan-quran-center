@@ -42,6 +42,7 @@ import {
   Settings
 } from 'lucide-react';
 import { supabase } from './lib/supabaseClient';
+import { buildSessionUser, saveSession, restoreSession, endSession } from './lib/appSession.js';
 
 const ROLES = {
   SYSTEM_ADMIN: 'system_admin',
@@ -56,6 +57,69 @@ const ALL_WEEK_DAYS = ['السبت', 'الأحد', 'الاثنين', 'الثلا
 const DEFAULT_CENTER_DAYS = ['السبت', 'الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء'];
 const DAYS_OF_WEEK = DEFAULT_CENTER_DAYS;
 const DEFAULT_WELCOME_DUA = 'اللهم افتح لنا أبواب العلم والبركة، ووفقنا لخدمة كتابك وتعليم أبنائنا ما ينفعهم.';
+
+// ---------- Dates, term anchor, weekly sheet mapping ----------
+const TermContext = createContext({ termStartDate: null, onChangeTermStart: null });
+const useTerm = () => useContext(TermContext);
+const MS_DAY = 86400000;
+const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
+function toISODate(date = new Date()) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+function parseISODate(value) { const [y, m, d] = String(value).split('-').map(Number); return new Date(y, m - 1, d); }
+function addDays(date, count) { const r = new Date(date); r.setDate(r.getDate() + count); return r; }
+function weekSaturday(date) {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  return addDays(d, -((d.getDay() + 1) % 7)); // weeks start on Saturday
+}
+// Week 0 = the week of term_start_date. Without a date it falls back to the current week.
+function getTermAnchor(termStartDate) { return weekSaturday(ISO_RE.test(termStartDate || '') ? parseISODate(termStartDate) : new Date()); }
+function weekIndexOf(date, anchor) { return Math.round((weekSaturday(date) - anchor) / (7 * MS_DAY)); }
+function sheetDate(anchor, weekIndex, day) { return toISODate(addDays(anchor, weekIndex * 7 + Math.max(0, ALL_WEEK_DAYS.indexOf(day)))); }
+function currentWeekDate(day) { return toISODate(addDays(weekSaturday(new Date()), Math.max(0, ALL_WEEK_DAYS.indexOf(day)))); }
+// A section = 2 rubric weeks. Section s owns weeks 2s and 2s+1. Its prayer page shows the current week when it falls inside the section.
+function prayerPageWeek(sectionIndex, todayWeek) { return Math.min(sectionIndex * 2 + 1, Math.max(sectionIndex * 2, todayWeek)); }
+// Attendance status for a day of THIS week (undefined for days that have not started).
+function attendanceFor(student, day) {
+  const date = currentWeekDate(day);
+  return date > toISODate() ? undefined : student?.attendanceRecords?.[date];
+}
+function prayerScoreFromRow(row) { return PRAYERS_LIST.filter(p => [1, 2].includes(Number(row?.[p.key]))).length * 2; } // 0..10
+function locateRubricPage(passport, anchor, dateISO) {
+  const date = parseISODate(dateISO);
+  const week = weekIndexOf(date, anchor);
+  if (week < 0) return null;
+  const section = passport?.sections?.[Math.floor(week / 2)];
+  const page = section ? (section.pages || []).filter(p => p.type === 'supervisor_rubric')[week % 2] : null;
+  return page ? { page, day: ALL_WEEK_DAYS[(date.getDay() + 1) % 7], week } : null;
+}
+function getOrCreateRubricRecord(page, day) {
+  if (!page.records) page.records = [];
+  let record = page.records.find(item => item.day === day);
+  if (!record) { record = createDefaultRubricRecord(day); page.records.push(record); }
+  return record;
+}
+async function fetchAnnouncementsFor(session) {
+  if (session?.role === ROLES.PARENT) { // parents never read the table directly: staff-only memos stay hidden
+    const { data, error } = await supabase.rpc('list_parent_announcements', { p_user_id: session.id });
+    if (error) throw error;
+    return Array.isArray(data) ? data : [];
+  }
+  const { data, error } = await supabase.from('announcements').select('*').eq('is_deleted', false).order('created_at', { ascending: false });
+  if (error) throw error;
+  return data || [];
+}
+
+async function fetchStudentsFor(session) {
+  if (session?.role === ROLES.PARENT) { // parents never read the students table directly: classmates arrive anonymised
+    const { data, error } = await supabase.rpc('list_parent_class_students');
+    if (error) throw error;
+    return Array.isArray(data) ? data : [];
+  }
+  const { data, error } = await supabase.from('students').select('*').eq('is_deleted', false);
+  if (error) throw error;
+  return data || [];
+}
 
 function formatLiveDates(date = new Date()) {
   return {
@@ -374,6 +438,13 @@ function normalizePassport(passport) {
 }
 
 function mapStudentRow(row) {
+  const attendanceRecords = { ...(row.attendance_records ?? {}) };
+  ALL_WEEK_DAYS.forEach(day => {
+    const date = currentWeekDate(day);
+    if (attendanceRecords[date] === undefined && attendanceRecords[day] !== undefined) {
+      attendanceRecords[date] = attendanceRecords[day];
+    }
+  });
   return {
     id: row.id,
     name: row.name,
@@ -383,7 +454,7 @@ function mapStudentRow(row) {
     guardianPhone: row.guardian_phone ?? '',
     tuitionPaid: row.tuition_paid ?? false,
     tuitionAmount: row.tuition_amount ?? 0,
-    attendanceRecords: row.attendance_records ?? {},
+    attendanceRecords,
     passport: normalizePassport(row.passport_data ?? null)
   };
 }
@@ -893,7 +964,7 @@ function SettingsChoice({ options, value, onChange, label }) {
   );
 }
 
-function MySettingsModal({ settings, role, navItems, classes, kids, assignedClass, permission, onRequestPermission, onSave, onClose }) {
+function MySettingsModal({ settings, role, userId, navItems, classes, kids, assignedClass, permission, onRequestPermission, onSave, onClose }) {
   const [draft, setDraft] = useState(settings);
   const isParentRole = role === ROLES.PARENT;
   const isManagement = isManagementRole(role);
@@ -1058,6 +1129,8 @@ function MySettingsModal({ settings, role, navItems, classes, kids, assignedClas
           </section>
         )}
 
+        <ChangePasswordCard userId={userId} />
+
         <div className="flex gap-2 pt-1">
           <button
             type="button"
@@ -1102,34 +1175,33 @@ function rubricRecordTotal(record) {
   return Object.keys(RUBRIC_LIMITS).reduce((sum, key) => sum + (Number(record?.[key]) || 0), 0);
 }
 
-function computeStudentStats(student, activeCenterDays) {
-  let mosqueCount = 0;
-  let onTimeCount = 0;
-  let missedCount = 0;
-  let prayerPoints = 0;
-  let rubricPoints = 0;
+function computeStudentStats(student, activeCenterDays, termStartDate = null) {
+  const todayISO = toISODate();
+  const anchor = getTermAnchor(termStartDate);
+  const todayWeek = weekIndexOf(new Date(), anchor);
+  // only official working days whose date is today or earlier
+  const counts = (week, day) => activeCenterDays.includes(day) && sheetDate(anchor, week, day) <= todayISO;
+  let mosqueCount = 0, onTimeCount = 0, missedCount = 0, prayerPoints = 0, rubricPoints = 0;
   const weeklyRubric = [];
 
-  (student.passport?.sections || []).forEach(section => {
+  (student.passport?.sections || []).forEach((section, sectionIndex) => {
+    let rubricOrdinal = 0;
     (section.pages || []).forEach(page => {
       if (page.type === 'prayer_tracking' && page.prayerData) {
-        page.prayerData.forEach(day => {
+        const week = prayerPageWeek(sectionIndex, todayWeek);
+        page.prayerData.filter(row => counts(week, row.day)).forEach(day => {
           PRAYERS_LIST.forEach(prayer => {
-            if (day[prayer.key] === 1) {
-              mosqueCount++;
-              prayerPoints += 2;
-            } else if (day[prayer.key] === 2) {
-              onTimeCount++;
-              prayerPoints += 1;
-            } else if (day[prayer.key] === 3) {
-              missedCount++;
-            }
+            if (day[prayer.key] === 1) { mosqueCount++; prayerPoints += 2; }
+            else if (day[prayer.key] === 2) { onTimeCount++; prayerPoints += 1; }
+            else if (day[prayer.key] === 3) { missedCount++; }
           });
           prayerPoints += [day.sunnah, day.adhkar, day.salawat].filter(Boolean).length;
         });
       }
       if (page.type === 'supervisor_rubric' && page.records) {
-        const records = page.records.filter(record => activeCenterDays.includes(record.day));
+        const week = sectionIndex * 2 + rubricOrdinal;
+        rubricOrdinal += 1;
+        const records = page.records.filter(record => counts(week, record.day));
         const scored = records.filter(record => rubricRecordTotal(record) > 0);
         const total = records.reduce((sum, record) => sum + rubricRecordTotal(record), 0);
         rubricPoints += total;
@@ -1145,6 +1217,16 @@ function computeStudentStats(student, activeCenterDays) {
     });
   });
 
+  let presentDays = 0, absentDays = 0, excusedDays = 0, recordedDays = 0;
+  Object.entries(student.attendanceRecords || {}).forEach(([key, status]) => {
+    if (!ISO_RE.test(key) || key > todayISO) return;
+    if (!activeCenterDays.includes(ALL_WEEK_DAYS[(parseISODate(key).getDay() + 1) % 7])) return;
+    recordedDays++;
+    if (status === 'present' || status === 'late') presentDays++;
+    else if (status === 'absent') absentDays++;
+    else if (status === 'excused') excusedDays++;
+  });
+
   const totalPrayers = mosqueCount + onTimeCount + missedCount;
   return {
     mosqueCount,
@@ -1155,7 +1237,11 @@ function computeStudentStats(student, activeCenterDays) {
     prayerPoints,
     rubricPoints,
     totalPoints: prayerPoints + rubricPoints,
-    weeklyRubric
+    weeklyRubric,
+    presentDays,
+    absentDays,
+    recordedDays,
+    attendanceRate: recordedDays - excusedDays > 0 ? Math.round((presentDays / (recordedDays - excusedDays)) * 100) : 0
   };
 }
 
@@ -1163,9 +1249,8 @@ function computeStudentStats(student, activeCenterDays) {
 function getParentAlerts(student, stats, classAverage, activeCenterDays) {
   const alerts = [];
   const today = getTodayArabicDay();
-  const records = student.attendanceRecords || {};
 
-  if (activeCenterDays.includes(today) && records[today] === 'absent') {
+  if (activeCenterDays.includes(today) && attendanceFor(student, today) === 'absent') {
     alerts.push({
       id: 'absent-today',
       level: 'danger',
@@ -1174,7 +1259,7 @@ function getParentAlerts(student, stats, classAverage, activeCenterDays) {
     });
   }
 
-  const otherAbsentDays = activeCenterDays.filter(day => day !== today && records[day] === 'absent');
+  const otherAbsentDays = activeCenterDays.filter(day => day !== today && attendanceFor(student, day) === 'absent');
   if (otherAbsentDays.length > 0) {
     alerts.push({
       id: 'absent-week',
@@ -1254,6 +1339,7 @@ function mergeParentPrayerEdits(storedPassport, editedPassport) {
 // ==========================================
 function ParentHomeView({ kids, allStudents, classes, activeCenterDays, currentUser, onOpenPassport }) {
   const today = getTodayArabicDay();
+  const { termStartDate } = useTerm();
   const settings = useUserSettings();
   const prefs = settings.parentAlerts;
   const orderedKids = useMemo(() => [...kids].sort((a, b) => (
@@ -1272,9 +1358,9 @@ function ParentHomeView({ kids, allStudents, classes, activeCenterDays, currentU
       String(student.classId) === String(kid.classId) && student.status === 'approved'
     ));
     const ranked = classmates
-      .map(student => ({ id: student.id, ...computeStudentStats(student, activeCenterDays) }))
+      .map(student => ({ id: student.id, ...computeStudentStats(student, activeCenterDays, termStartDate) }))
       .sort((a, b) => (b.totalPoints - a.totalPoints) || (b.mosqueRate - a.mosqueRate));
-    const stats = ranked.find(item => item.id === kid.id) || { id: kid.id, ...computeStudentStats(kid, activeCenterDays) };
+    const stats = ranked.find(item => item.id === kid.id) || { id: kid.id, ...computeStudentStats(kid, activeCenterDays, termStartDate) };
     const classAverage = ranked.length
       ? ranked.reduce((sum, item) => sum + item.totalPoints, 0) / ranked.length
       : 0;
@@ -1286,7 +1372,7 @@ function ParentHomeView({ kids, allStudents, classes, activeCenterDays, currentU
       classSize: ranked.length,
       alerts: getParentAlerts(kid, stats, classAverage, activeCenterDays).filter(alertAllowed)
     };
-  }), [orderedKids, allStudents, classes, activeCenterDays, prefs]);
+  }), [orderedKids, allStudents, classes, activeCenterDays, prefs, termStartDate]);
 
   return (
     <div className="space-y-6">
@@ -1309,7 +1395,7 @@ function ParentHomeView({ kids, allStudents, classes, activeCenterDays, currentU
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-lg font-black text-slate-900">{kid.name}</h3>
-              <p className="text-xs text-slate-500">{klass?.name || 'شُعبة غير محددة'} · حضور اليوم ({today}): {ATTENDANCE_LABELS[kid.attendanceRecords?.[today]] || 'لم يُسجَّل بعد'}</p>
+              <p className="text-xs text-slate-500">{klass?.name || 'شُعبة غير محددة'} · حضور اليوم ({today}): {ATTENDANCE_LABELS[attendanceFor(kid, today)] || 'لم يُسجَّل بعد'}</p>
             </div>
             <button
               type="button"
@@ -1373,6 +1459,7 @@ function ParentHomeView({ kids, allStudents, classes, activeCenterDays, currentU
 // ==========================================
 function ParentClassStatsView({ kids, allStudents, classes, activeCenterDays }) {
   const today = getTodayArabicDay();
+  const { termStartDate } = useTerm();
   const kidIds = useMemo(() => new Set(kids.map(kid => String(kid.id))), [kids]);
 
   const classCards = useMemo(() => {
@@ -1381,12 +1468,12 @@ function ParentClassStatsView({ kids, allStudents, classes, activeCenterDays }) 
       const klass = classes.find(item => String(item.id) === classId);
       const students = allStudents.filter(student => String(student.classId) === classId && student.status === 'approved');
       const ranked = students
-        .map(student => ({ student, ...computeStudentStats(student, activeCenterDays) }))
+        .map(student => ({ student, ...computeStudentStats(student, activeCenterDays, termStartDate) }))
         .sort((a, b) => (b.totalPoints - a.totalPoints) || (b.mosqueRate - a.mosqueRate) || (b.student.juzMemorized - a.student.juzMemorized));
       const count = ranked.length;
       const attendance = { present: 0, late: 0, excused: 0, absent: 0 };
       students.forEach(student => {
-        const status = student.attendanceRecords?.[today];
+        const status = attendanceFor(student, today);
         if (status in attendance) attendance[status] += 1;
       });
       return {
@@ -1400,7 +1487,7 @@ function ParentClassStatsView({ kids, allStudents, classes, activeCenterDays }) 
         attendance
       };
     });
-  }, [kids, allStudents, classes, activeCenterDays, today]);
+  }, [kids, allStudents, classes, activeCenterDays, today, termStartDate]);
 
   if (classCards.length === 0) {
     return (
@@ -1825,15 +1912,7 @@ function scopeStudentForRole(
 }
 
 function createInitialRubric() {
-  return DAYS_OF_WEEK.map((day) => ({
-    day,
-    attendance: 10,
-    recitation: 18,
-    prayerFollowup: 10,
-    lesson: 9,
-    excellence: 9,
-    notes: 'ممتاز ومواظب'
-  }));
+  return ALL_WEEK_DAYS.map(day => createDefaultRubricRecord(day));
 }
 
 function createDefaultRubricRecord(day) {
@@ -1849,6 +1928,7 @@ function createDefaultRubricRecord(day) {
 }
 
 function CenterDaysControl({ activeCenterDays, onToggle }) {
+  const { termStartDate, onChangeTermStart } = useTerm();
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
       <span className="text-xs font-bold text-slate-700">تحديد أيام الدوام الرسمي للمركز:</span>
@@ -1870,6 +1950,13 @@ function CenterDaysControl({ activeCenterDays, onToggle }) {
           </button>
         );
       })}
+      {onChangeTermStart && (
+        <label className="flex w-full flex-wrap items-center gap-2 text-xs font-bold text-slate-700">
+          <span>بداية الفصل (أول سبت/أسبوع في الجواز):</span>
+          <input type="date" value={termStartDate || ''} onChange={e => onChangeTermStart(e.target.value)} className="rounded-xl border border-slate-200 bg-white px-2 py-1" />
+          {!termStartDate && <span className="font-normal text-amber-700">لم يُحدَّد: يُعتبر الأسبوع الحالي هو الأسبوع الأول.</span>}
+        </label>
+      )}
     </div>
   );
 }
@@ -3252,6 +3339,10 @@ function StudentPassportView({
   onToggleCenterDay
 }) {
   const { canViewPayments } = useAccess();
+  const { termStartDate } = useTerm();
+  const termAnchor = useMemo(() => getTermAnchor(termStartDate), [termStartDate]);
+  const todayISO = toISODate();
+  const todayWeek = weekIndexOf(new Date(), termAnchor);
   // Multi-class filter state
   const userSettings = useUserSettings();
   const [selectedClassIds, setSelectedClassIds] = useState(
@@ -3328,11 +3419,35 @@ function StudentPassportView({
   }, [activeStudent]);
 
   const currentPage = flatPages[activeGlobalPageIndex] || flatPages[0];
+  const currentPageWeek = useMemo(() => {
+    if (!currentPage || !activeStudent) return 0;
+    if (currentPage.type !== 'supervisor_rubric') return prayerPageWeek(currentPage.sectionIndex, todayWeek);
+    const rubricPages = activeStudent.passport.sections[currentPage.sectionIndex].pages.filter(p => p.type === 'supervisor_rubric');
+    return currentPage.sectionIndex * 2 + Math.max(0, rubricPages.indexOf(currentPage.pageData));
+  }, [currentPage, activeStudent, todayWeek]);
   const displayedRubricRecords = useMemo(() => {
     if (currentPage?.type !== 'supervisor_rubric') return [];
     const recordsByDay = new Map((currentPage.pageData.records || []).map(record => [record.day, record]));
-    return activeCenterDays.map(day => recordsByDay.get(day) || createDefaultRubricRecord(day));
-  }, [currentPage, activeCenterDays]);
+    return activeCenterDays.map(day => {
+      const date = sheetDate(termAnchor, currentPageWeek, day);
+      return { ...(recordsByDay.get(day) || createDefaultRubricRecord(day)), date, isFuture: date > todayISO };
+    });
+  }, [currentPage, activeCenterDays, termAnchor, currentPageWeek, todayISO]);
+
+  // parent's prayer count for a rubric day / supervisor's prayer score for a prayer-sheet day (the two-way link)
+  const parentPrayerCountFor = (day) => {
+    if (!activeStudent || currentPage?.type !== 'supervisor_rubric') return null;
+    const prayerPage = (activeStudent.passport.sections[currentPage.sectionIndex]?.pages || []).find(p => p.type === 'prayer_tracking');
+    if (!prayerPage || prayerPageWeek(currentPage.sectionIndex, todayWeek) !== currentPageWeek) return null;
+    const row = (prayerPage.prayerData || []).find(r => r.day === day);
+    return row ? PRAYERS_LIST.filter(p => [1, 2].includes(Number(row[p.key]))).length : null;
+  };
+  const supervisorPrayerScoreFor = (day) => {
+    if (!activeStudent || currentPage?.type !== 'prayer_tracking') return null;
+    const target = locateRubricPage(activeStudent.passport, termAnchor, sheetDate(termAnchor, currentPageWeek, day));
+    const record = target?.page?.records?.find(r => r.day === day);
+    return record && Number(record.prayerFollowup) > 0 ? Number(record.prayerFollowup) : null;
+  };
 
   const handleNextPage = () => {
     if (activeGlobalPageIndex < flatPages.length - 1) {
@@ -3379,6 +3494,7 @@ function StudentPassportView({
       record[fieldKey] = fieldKey in RUBRIC_LIMITS
         ? clampRubricValue(fieldKey, val)
         : String(val).slice(0, 500);
+      if (fieldKey === 'prayerFollowup') { record.prayerManual = true; record.prayerAuto = false; } // supervisor's value now wins over auto/parent
       onUpdatePassport(activeStudent.id, newPassport);
     }
   };
@@ -3398,14 +3514,25 @@ function StudentPassportView({
       record.prayerFollowup = 10;
       record.lesson = 10;
       record.excellence = 10;
+      record.prayerManual = true;
       onUpdatePassport(activeStudent.id, newPassport);
     }
+  };
+
+  const handleToggleNegligent = (day) => {
+    if (!activeStudent || !currentPage || isParent) return;
+    const newPassport = JSON.parse(JSON.stringify(activeStudent.passport));
+    const page = newPassport.sections[currentPage.sectionIndex]?.pages[currentPage.pageIndexInSec];
+    if (!page?.records) return;
+    const record = getOrCreateRubricRecord(page, day);
+    record.negligent = !record.negligent;
+    onUpdatePassport(activeStudent.id, newPassport);
   };
 
   // Calculate passport page statistics
   const currentTotalRubricScore = useMemo(() => {
     if (currentPage?.type !== 'supervisor_rubric') return 0;
-    return displayedRubricRecords.reduce((acc, curr) => {
+    return displayedRubricRecords.filter(rec => !rec.isFuture).reduce((acc, curr) => {
       return acc + (Number(curr.attendance) || 0) +
         (Number(curr.recitation) || 0) +
         (Number(curr.prayerFollowup) || 0) +
@@ -3778,6 +3905,7 @@ function StudentPassportView({
                             <tr key={row.day} className="hover:bg-amber-50/50 transition-colors">
                               <td className="py-3.5 px-3 text-right font-black text-emerald-950 text-sm whitespace-nowrap">
                                 {row.day}
+                                {supervisorPrayerScoreFor(row.day) !== null && <span className="block text-[10px] font-normal text-emerald-800">تقييم المشرف: {supervisorPrayerScoreFor(row.day)}/10</span>}
                               </td>
                               {PRAYERS_LIST.map(p => {
                                 const val = row[p.key] || 0;
@@ -3906,6 +4034,16 @@ function StudentPassportView({
                         onToggle={onToggleCenterDay}
                       />
                     )}
+                    {(() => {
+                      const sections = activeStudent.passport.sections;
+                      const weeks = sections.reduce((sum, sec) => sum + sec.pages.filter(p => p.type === 'supervisor_rubric').length, 0);
+                      return (
+                        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-900">
+                          {sections.length} أقسام × {Math.round(weeks / sections.length)} أسابيع × {activeCenterDays.length} أيام دوام = {weeks * activeCenterDays.length} يوم تقييم
+                          {' · '}هذه الصفحة: {displayedRubricRecords[0]?.date} ← {displayedRubricRecords[displayedRubricRecords.length - 1]?.date}
+                        </div>
+                      );
+                    })()}
                     <div className="w-full overflow-x-auto -webkit-overflow-scrolling-touch rounded-2xl border border-amber-200/80 shadow-xs">
                       <table data-stack data-stack-title="0" data-stack-wide="7,8" className="w-full text-center text-xs rt-grid rt-cols-3 rt-rubric">
                         <thead className="bg-[#f5ede0] text-emerald-950 font-black border-b border-amber-200">
@@ -3930,9 +4068,15 @@ function StudentPassportView({
                               (Number(rec.excellence) || 0);
 
                             return (
-                              <tr key={rec.day} className="hover:bg-amber-50/60 transition-colors">
+                              <tr key={rec.day} className={`hover:bg-amber-50/60 transition-colors ${rec.isFuture ? 'opacity-60' : ''}`}>
                                 <td className="py-3 px-3 text-right font-black text-emerald-950 text-sm whitespace-nowrap">
                                   {rec.day}
+                                  <span className="block text-[10px] font-normal text-slate-500">{rec.date}{rec.isFuture ? ' · لم يحن بعد' : ''}</span>
+                                  {parentPrayerCountFor(rec.day) !== null && <span className="block text-[10px] font-normal text-emerald-800">صلوات الولي: {parentPrayerCountFor(rec.day)}/5</span>}
+                                  <button type="button" onClick={() => handleToggleNegligent(rec.day)} aria-pressed={Boolean(rec.negligent)}
+                                    className={`mt-1 rounded-lg px-2 py-0.5 text-[10px] font-black ${rec.negligent ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-500'}`}>
+                                    {rec.negligent ? 'مقصر ✓' : 'مقصر؟'}
+                                  </button>
                                 </td>
                                 <td className="py-2.5 px-1">
                                   <input
@@ -4143,68 +4287,15 @@ function PassportAnalyticsView({ students, classes, currentUser, isGeneralSuperv
     }
   }, [visibleStudents, selectedStudentId]);
 
-  const studentStatsList = useMemo(() => {
-    return visibleStudents.map(st => {
-      let mosqueCount = 0;
-      let onTimeCount = 0;
-      let missedCount = 0;
-      let prayerPoints = 0;
-      let rubricPoints = 0;
-
-      if (st.passport?.sections) {
-        st.passport.sections.forEach(sec => {
-          sec.pages.forEach(p => {
-            if (p.type === 'prayer_tracking' && p.prayerData) {
-              p.prayerData.forEach(d => {
-                PRAYERS_LIST.forEach(pr => {
-                  if (d[pr.key] === 1) {
-                    mosqueCount++;
-                    prayerPoints += 2;
-                  } else if (d[pr.key] === 2) {
-                    onTimeCount++;
-                    prayerPoints += 1;
-                  } else if (d[pr.key] === 3) {
-                    missedCount++;
-                  }
-                });
-                prayerPoints += [d.sunnah, d.adhkar, d.salawat].filter(Boolean).length;
-              });
-            }
-            if (p.type === 'supervisor_rubric' && p.records) {
-              p.records.filter(r => activeCenterDays.includes(r.day)).forEach(r => {
-                rubricPoints += (Number(r.attendance) || 0) +
-                  (Number(r.recitation) || 0) +
-                  (Number(r.prayerFollowup) || 0) +
-                  (Number(r.lesson) || 0) +
-                  (Number(r.excellence) || 0);
-              });
-            }
-          });
-        });
-      }
-
-      const totalPrayers = mosqueCount + onTimeCount + missedCount;
-      const mosqueRate = totalPrayers > 0 ? Math.round((mosqueCount / totalPrayers) * 100) : 0;
-      const totalPoints = rubricPoints + prayerPoints;
-
-      return {
-        ...st,
-        mosqueCount,
-        onTimeCount,
-        missedCount,
-        totalPrayers,
-        mosqueRate,
-        rubricPoints,
-        prayerPoints,
-        totalPoints
-      };
-    }).sort((a, b) =>
+  const { termStartDate } = useTerm();
+  const studentStatsList = useMemo(() => visibleStudents
+    .map(st => ({ ...st, ...computeStudentStats(st, activeCenterDays, termStartDate) }))
+    .sort((a, b) =>
       (b.totalPoints - a.totalPoints)
       || (b.mosqueRate - a.mosqueRate)
       || (b.mosqueCount - a.mosqueCount)
       || (b.juzMemorized - a.juzMemorized)
-    );
-  }, [visibleStudents, activeCenterDays]);
+    ), [visibleStudents, activeCenterDays, termStartDate]);
 
   const activeStudentStats = studentStatsList.find(s => s.id === selectedStudentId) || studentStatsList[0];
 
@@ -4424,7 +4515,8 @@ function AttendanceRegister({ students, classes, currentUser, isGeneralSuperviso
   const attendanceStats = useMemo(() => {
     const counts = { present: 0, absent: 0, excused: 0, late: 0 };
     filteredStudents.forEach((student) => {
-      const status = student.attendanceRecords?.[selectedDay] || 'absent';
+      if (currentWeekDate(selectedDay) > toISODate()) return; // future day: not counted
+      const status = attendanceFor(student, selectedDay) || 'absent';
       counts[status] = (counts[status] || 0) + 1;
     });
     return {
@@ -4562,7 +4654,7 @@ function AttendanceRegister({ students, classes, currentUser, isGeneralSuperviso
                 <th className="py-2.5 px-3 text-right">اسم الطالب</th>
                 <th className="py-2.5 px-3 text-right">الشعبة</th>
                 {activeCenterDays.map(d => (
-                  <th key={d} className="py-2.5 px-2">{d}</th>
+                  <th key={d} className="py-2.5 px-2">{d}<span className="block text-[10px] font-normal text-slate-400">{currentWeekDate(d).slice(5)}</span></th>
                 ))}
               </tr>
             </thead>
@@ -4574,16 +4666,18 @@ function AttendanceRegister({ students, classes, currentUser, isGeneralSuperviso
                     {classes.find(c => c.id === st.classId)?.name}
                   </td>
                   {activeCenterDays.map(day => {
-                    const status = st.attendanceRecords?.[day] || 'absent';
+                    const isFuture = currentWeekDate(day) > toISODate();
+                    const status = attendanceFor(st, day) || 'absent';
                     const meta = statusMeta[status] || statusMeta.absent;
                     return (
                       <td key={day} className="py-2.5 px-2">
                         <button
                           type="button"
+                          disabled={isFuture}
                           onClick={() => onToggleAttendance(st.id, day)}
-                          className={`px-3 py-1 rounded-xl text-xs font-bold transition-all ${meta.className}`}
+                          className={`px-3 py-1 rounded-xl text-xs font-bold transition-all ${isFuture ? 'bg-slate-100 text-slate-400' : meta.className}`}
                         >
-                          {meta.label}
+                          {isFuture ? '—' : meta.label}
                         </button>
                       </td>
                     );
@@ -4608,6 +4702,158 @@ function AttendanceRegister({ students, classes, currentUser, isGeneralSuperviso
 // ==========================================
 // Component: TuitionManagementView
 // ==========================================
+const AUDIT_ACTION_LABELS = {
+  CREATE: 'إضافة', UPDATE: 'تعديل', DELETE: 'حذف', ROLE_CHANGE: 'تغيير دور',
+  PASSWORD_CHANGE: 'تغيير كلمة المرور', PASSWORD_CHANGE_FAILED: 'محاولة تغيير فاشلة'
+};
+
+function AuditLogView({ userId }) {
+  const PAGE_SIZE = 50;
+  const [filters, setFilters] = useState({ action: '', actor: '', from: '', to: '' });
+  const [page, setPage] = useState(0);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [rows, setRows] = useState([]);
+  const [actors, setActors] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const setFilter = (patch) => { setFilters(prev => ({ ...prev, ...patch })); setPage(0); };
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      setLoading(true);
+      setError('');
+      try {
+        const { data, error: rpcError } = await supabase.rpc('list_audit_logs', {
+          p_actor_id: userId,
+          p_action_type: filters.action || null,
+          p_filter_actor_id: filters.actor || null,
+          p_from: filters.from ? parseISODate(filters.from).toISOString() : null,
+          p_to: filters.to ? addDays(parseISODate(filters.to), 1).toISOString() : null, // end date inclusive
+          p_limit: PAGE_SIZE,
+          p_offset: page * PAGE_SIZE
+        });
+        if (rpcError) throw rpcError;
+        const result = Array.isArray(data) ? data[0] : data;
+        if (!result?.success) throw new Error(result?.message || 'تعذر تحميل سجل العمليات.');
+        if (cancelled) return;
+        setRows(result.rows || []);
+        setActors(result.actors || []);
+        setTotal(Number(result.total) || 0);
+      } catch (err) {
+        if (!cancelled) setError(err.message || 'تعذر تحميل سجل العمليات.');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [userId, filters, page, refreshKey]);
+
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const field = 'min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm';
+  return (
+    <div className="space-y-4">
+      <div className="space-y-3 rounded-3xl border border-slate-200 bg-white p-4 md:p-6 shadow-xs">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-lg font-black text-slate-900">سجل العمليات</h2>
+          <button type="button" onClick={() => setRefreshKey(k => k + 1)} className="rounded-xl bg-slate-100 px-3 text-xs font-bold text-slate-700 hover:bg-slate-200">تحديث</button>
+        </div>
+        <p className="text-xs text-slate-500">للقراءة فقط. يظهر لمدير النظام ومسؤول المركز.</p>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+          <select value={filters.action} onChange={e => setFilter({ action: e.target.value })} className={field}>
+            <option value="">كل أنواع العمليات</option>
+            {Object.entries(AUDIT_ACTION_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+          <select value={filters.actor} onChange={e => setFilter({ actor: e.target.value })} className={field}>
+            <option value="">كل المستخدمين</option>
+            {actors.map(actor => <option key={actor.id} value={actor.id}>{actor.name}</option>)}
+          </select>
+          <label className="block text-xs text-slate-600">من تاريخ<input type="date" value={filters.from} onChange={e => setFilter({ from: e.target.value })} className={field} /></label>
+          <label className="block text-xs text-slate-600">إلى تاريخ<input type="date" value={filters.to} onChange={e => setFilter({ to: e.target.value })} className={field} /></label>
+        </div>
+      </div>
+
+      {error && <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div>}
+      <div className="space-y-2">
+        {rows.map(row => (
+          <article key={row.id} className="rounded-2xl border border-slate-200 bg-white p-3 text-sm shadow-2xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
+                row.action_type === 'DELETE' || row.action_type === 'PASSWORD_CHANGE_FAILED' ? 'bg-rose-100 text-rose-800'
+                  : row.action_type === 'CREATE' ? 'bg-emerald-100 text-emerald-800'
+                    : row.action_type === 'ROLE_CHANGE' || row.action_type === 'PASSWORD_CHANGE' ? 'bg-purple-100 text-purple-800'
+                      : 'bg-sky-100 text-sky-800'}`}>
+                {AUDIT_ACTION_LABELS[row.action_type] || row.action_type}
+              </span>
+              <time className="text-[11px] text-slate-500">{new Date(row.created_at).toLocaleString('ar-JO')}</time>
+            </div>
+            <p className="mt-1 font-bold text-slate-900">{row.summary_ar}</p>
+            <p className="text-[11px] text-slate-500">{row.actor_name} · {ROLE_LABELS[normalizeRole(row.actor_role)] || row.actor_role}</p>
+            {(row.old_data || row.new_data) && (
+              <details className="mt-1 text-[11px] text-slate-600">
+                <summary className="cursor-pointer">التفاصيل</summary>
+                <pre dir="ltr" className="mt-1 overflow-x-auto rounded-xl bg-slate-50 p-2">{JSON.stringify({ old: row.old_data, new: row.new_data }, null, 2)}</pre>
+              </details>
+            )}
+          </article>
+        ))}
+        {!loading && rows.length === 0 && !error && <p className="py-8 text-center text-sm text-slate-400">لا توجد عمليات مطابقة.</p>}
+        {loading && <p className="py-4 text-center text-sm text-slate-400">جارٍ التحميل…</p>}
+      </div>
+      <div className="flex items-center justify-between text-xs font-bold">
+        <button type="button" disabled={page === 0} onClick={() => setPage(p => p - 1)} className="rounded-xl bg-slate-100 px-4 py-2 disabled:opacity-40">السابق</button>
+        <span className="text-slate-500">صفحة {page + 1} من {pages} · {total} عملية</span>
+        <button type="button" disabled={page + 1 >= pages} onClick={() => setPage(p => p + 1)} className="rounded-xl bg-slate-100 px-4 py-2 disabled:opacity-40">التالي</button>
+      </div>
+    </div>
+  );
+}
+
+function ChangePasswordCard({ userId }) {
+  const empty = { current: '', next: '', confirm: '' };
+  const [form, setForm] = useState(empty);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState(null);
+  const submit = async (event) => {
+    event.preventDefault();
+    setMessage(null);
+    if (form.next.length < 8) return setMessage({ ok: false, text: 'كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل.' });
+    if (form.next !== form.confirm) return setMessage({ ok: false, text: 'تأكيد كلمة المرور غير مطابق.' });
+    if (form.next === form.current) return setMessage({ ok: false, text: 'كلمة المرور الجديدة يجب أن تختلف عن الحالية.' });
+    setBusy(true);
+    try {
+      const { data, error } = await supabase.rpc('change_own_password', {
+        p_user_id: userId, p_old_password: form.current, p_new_password: form.next
+      });
+      if (error) throw error;
+      const result = Array.isArray(data) ? data[0] : data;
+      if (!result?.success) throw new Error(result?.message || 'تعذر تغيير كلمة المرور.');
+      setForm(empty);
+      setMessage({ ok: true, text: 'تم تغيير كلمة المرور بنجاح.' });
+    } catch (err) {
+      setMessage({ ok: false, text: err.message || 'تعذر تغيير كلمة المرور.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const input = 'min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3';
+  return (
+    <section className="space-y-2">
+      <h3 className="text-sm font-black text-emerald-900">تغيير كلمة المرور</h3>
+      <form onSubmit={submit} className="space-y-2 rounded-2xl border border-slate-200 bg-white p-3">
+        <input type="password" autoComplete="current-password" required placeholder="كلمة المرور الحالية" value={form.current} onChange={e => setForm({ ...form, current: e.target.value })} className={input} />
+        <input type="password" autoComplete="new-password" required minLength={8} maxLength={72} placeholder="كلمة المرور الجديدة (8 أحرف على الأقل)" value={form.next} onChange={e => setForm({ ...form, next: e.target.value })} className={input} />
+        <input type="password" autoComplete="new-password" required placeholder="تأكيد كلمة المرور الجديدة" value={form.confirm} onChange={e => setForm({ ...form, confirm: e.target.value })} className={input} />
+        {message && <p className={`text-xs font-bold ${message.ok ? 'text-emerald-700' : 'text-rose-700'}`}>{message.text}</p>}
+        <button type="submit" disabled={busy} className="min-h-11 w-full rounded-xl bg-emerald-800 text-sm font-black text-white disabled:opacity-50">
+          {busy ? 'جارٍ الحفظ…' : 'تغيير كلمة المرور'}
+        </button>
+      </form>
+    </section>
+  );
+}
+
 function TuitionManagementView({ students, classes, onToggleTuition }) {
   const approvedStudents = useMemo(() => students.filter(s => s.status === 'approved'), [students]);
 
@@ -4700,13 +4946,13 @@ function TuitionManagementView({ students, classes, onToggleTuition }) {
 function DashboardView({ students, classes, shifts, announcements, supervisors, currentUser, isGeneralSupervisor, activeCenterDays, setActiveTab, onCreateAnnouncement, onDeleteAnnouncement, onMarkAnnouncementRead, readAnnouncementIds, onSaveWelcomeDua, welcomeDua, onStartShift, onEndShift }) {
   const dates = formatLiveDates();
   const { canViewPayments } = useAccess();
-  const today = new Date().toISOString().split('T')[0];
-  const weekday = new Intl.DateTimeFormat('ar-SA', { weekday: 'long' }).format(new Date());
+  const today = toISODate();
+  const weekday = getTodayArabicDay();
   const approved = students.filter(student => student.status === 'approved');
   const shift = shifts.find(item => String(item.supervisorId) === String(currentUser?.supervisorId) && item.date === today);
   const sessionDay = activeCenterDays.includes(weekday) ? weekday : activeCenterDays[activeCenterDays.length - 1];
-  const presentStudents = approved.filter(student => ['present', 'late'].includes(student.attendanceRecords?.[sessionDay]));
-  const absentStudents = approved.filter(student => student.attendanceRecords?.[sessionDay] === 'absent');
+  const presentStudents = approved.filter(student => ['present', 'late'].includes(attendanceFor(student, sessionDay)));
+  const absentStudents = approved.filter(student => attendanceFor(student, sessionDay) === 'absent');
   const collectedAmount = !canViewPayments ? 0 : approved.reduce((sum, student) => sum + (student.tuitionPaid ? Number(student.tuitionAmount) || 15 : 0), 0);
   const averageMemorized = approved.length
     ? (approved.reduce((sum, student) => sum + (Number(student.juzMemorized) || 0), 0) / approved.length).toFixed(1)
@@ -4715,7 +4961,7 @@ function DashboardView({ students, classes, shifts, announcements, supervisors, 
     let longest = 0;
     let current = 0;
     activeCenterDays.forEach(day => {
-      current = student.attendanceRecords?.[day] === 'absent' ? current + 1 : 0;
+      current = attendanceFor(student, day) === 'absent' ? current + 1 : 0;
       longest = Math.max(longest, current);
     });
     return { ...student, consecutiveAbsences: longest };
@@ -4728,14 +4974,14 @@ function DashboardView({ students, classes, shifts, announcements, supervisors, 
       : { id: 'analytics', label: 'لوحة الإحصائيات والترتيب', description: 'تحليل أداء الطلاب ومتابعة لوحة الشرف.', icon: BarChart3 }
   ];
   if (isGeneralSupervisor) quickCards.push({ id: 'supervisors', label: 'شؤون الكادر ودوام المشرفين', description: 'إدارة المشرفين ومراجعة سجلات الدوام.', icon: Shield });
-  const visible = announcements.filter(item => item.target_type === 'all' || (item.target_type === 'personal' && String(item.target_supervisor_id) === String(currentUser?.supervisorId)));
-  const [form, setForm] = useState({ title: '', content: '', targetType: 'all', targetSupervisorId: '', priority: 'normal' });
+  const visible = announcements.filter(item => (isGeneralSupervisor || (item.audience || 'staff') !== 'parents') && (item.target_type === 'all' || (item.target_type === 'personal' && String(item.target_supervisor_id) === String(currentUser?.supervisorId))));
+  const [form, setForm] = useState({ title: '', content: '', targetType: 'all', targetSupervisorId: '', priority: 'normal', audience: 'staff' });
   const [isDuaEditing, setIsDuaEditing] = useState(false);
   const [draftDua, setDraftDua] = useState(welcomeDua);
   const submit = async event => {
     event.preventDefault();
     await onCreateAnnouncement(form);
-    setForm({ title: '', content: '', targetType: 'all', targetSupervisorId: '', priority: 'normal' });
+    setForm({ title: '', content: '', targetType: 'all', targetSupervisorId: '', priority: 'normal', audience: 'staff' });
   };
   return (
     <div className="space-y-6">
@@ -4765,7 +5011,7 @@ function DashboardView({ students, classes, shifts, announcements, supervisors, 
       <section className="grid grid-cols-1 md:grid-cols-3 gap-4">{quickCards.map(card => { const Icon = card.icon; return <button key={card.id} type="button" onClick={() => setActiveTab(card.id)} className="text-right bg-white rounded-3xl border border-slate-200 p-4 md:p-6 shadow-xs hover:-translate-y-0.5 hover:border-emerald-300 transition-all"><Icon className="w-6 h-6 text-emerald-800 mb-4" /><h3 className="font-black text-slate-900">{card.label}</h3><p className="text-xs text-slate-500 leading-6 mt-2">{card.description}</p></button>; })}</section>
       {isGeneralSupervisor && <section className="bg-white rounded-3xl border border-slate-200 p-4 md:p-6 shadow-xs"><div className="flex items-center justify-between gap-3"><div><h3 className="font-black text-slate-900">دعاء الدخول للمركز</h3><p className="text-xs text-slate-500 mt-1">يظهر قبل الدخول إلى المنظومة.</p></div><button type="button" onClick={() => { setDraftDua(welcomeDua); setIsDuaEditing(true); }} className="px-3 py-2 rounded-xl bg-emerald-800 text-white text-xs font-bold">تعديل دعاء الدخول للمركز</button></div><p className="mt-3 text-sm text-emerald-900 leading-7">{welcomeDua}</p></section>}
       <div className="grid lg:grid-cols-3 gap-5">
-        {isGeneralSupervisor && <form onSubmit={submit} className="bg-white rounded-3xl border border-slate-200 p-4 md:p-6 space-y-3"><h3 className="font-black">نشر تعميم أو ملاحظة</h3><input required placeholder="العنوان" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} className="w-full px-3 py-2 border rounded-xl" /><textarea required placeholder="المحتوى" value={form.content} onChange={e => setForm({ ...form, content: e.target.value })} className="w-full px-3 py-2 border rounded-xl min-h-24" /><select value={form.targetType} onChange={e => setForm({ ...form, targetType: e.target.value })} className="w-full px-3 py-2 border rounded-xl"><option value="all">تعميم عام لجميع المشرفين</option><option value="personal">ملاحظة خاصة</option></select>{form.targetType === 'personal' && <select required value={form.targetSupervisorId} onChange={e => setForm({ ...form, targetSupervisorId: e.target.value })} className="w-full px-3 py-2 border rounded-xl"><option value="">اختر المشرف</option>{supervisors.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>}<select value={form.priority} onChange={e => setForm({ ...form, priority: e.target.value })} className="w-full px-3 py-2 border rounded-xl"><option value="normal">عادي</option><option value="important">هام</option><option value="urgent">عاجل</option></select><button className="w-full py-2 rounded-xl bg-emerald-800 text-white font-bold">نشر</button></form>}
+        {isGeneralSupervisor && <form onSubmit={submit} className="bg-white rounded-3xl border border-slate-200 p-4 md:p-6 space-y-3"><h3 className="font-black">نشر تعميم أو ملاحظة</h3><input required placeholder="العنوان" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} className="w-full px-3 py-2 border rounded-xl" /><textarea required placeholder="المحتوى" value={form.content} onChange={e => setForm({ ...form, content: e.target.value })} className="w-full px-3 py-2 border rounded-xl min-h-24" /><select value={form.targetType} onChange={e => setForm({ ...form, targetType: e.target.value })} className="w-full px-3 py-2 border rounded-xl"><option value="all">تعميم عام لجميع المشرفين</option><option value="personal">ملاحظة خاصة</option></select>{form.targetType === 'all' && <select value={form.audience} onChange={e => setForm({ ...form, audience: e.target.value })} className="w-full px-3 py-2 border rounded-xl"><option value="staff">المشرفين فقط</option><option value="all">الجميع</option><option value="parents">أولياء الأمور</option></select>}{form.targetType === 'personal' && <select required value={form.targetSupervisorId} onChange={e => setForm({ ...form, targetSupervisorId: e.target.value })} className="w-full px-3 py-2 border rounded-xl"><option value="">اختر المشرف</option>{supervisors.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>}<select value={form.priority} onChange={e => setForm({ ...form, priority: e.target.value })} className="w-full px-3 py-2 border rounded-xl"><option value="normal">عادي</option><option value="important">هام</option><option value="urgent">عاجل</option></select><button className="w-full py-2 rounded-xl bg-emerald-800 text-white font-bold">نشر</button></form>}
         <div className={`${isGeneralSupervisor ? 'lg:col-span-2' : 'lg:col-span-3'} bg-white rounded-3xl border border-slate-200 p-4 md:p-6`}><h3 className="font-black mb-4">التعاميم والملاحظات الإدارية</h3><div className="space-y-3">{visible.map(item => <article key={item.id} className={`rounded-2xl border p-4 ${readAnnouncementIds.includes(item.id) ? 'border-slate-100' : 'border-amber-300 bg-amber-50/40'}`}><div className="flex justify-between gap-2"><h4 className="font-black">{item.title}</h4><div className="flex items-center gap-2"><span className="text-xs text-amber-700">{item.priority === 'urgent' ? 'عاجل' : item.priority === 'important' ? 'هام' : 'عادي'}</span>{!readAnnouncementIds.includes(item.id) && <span className="text-[10px] bg-rose-500 text-white rounded-full px-2 py-0.5 font-black">جديد ✨</span>}</div></div>{item.target_type === 'personal' && <span className="inline-block mt-1 text-[10px] bg-purple-100 text-purple-800 px-2 py-0.5 rounded-full">ملاحظة خاصة لك</span>}<p className="text-sm text-slate-600 mt-2 whitespace-pre-wrap">{item.content}</p><div className="flex items-center gap-3 mt-2">{!readAnnouncementIds.includes(item.id) && <button type="button" onClick={() => onMarkAnnouncementRead(item.id)} className="text-xs text-emerald-700 font-bold">تمت القراءة ✓</button>}{isGeneralSupervisor && <button type="button" onClick={() => onDeleteAnnouncement(item.id)} className="text-xs text-rose-700 font-bold">حذف</button>}</div></article>)}{visible.length === 0 && <p className="text-sm text-slate-400">لا توجد تعاميم حالياً.</p>}</div></div>
       </div>
       {isDuaEditing && <div className="fixed inset-0 z-[80] bg-slate-950/60 flex items-center justify-center p-4"><form onSubmit={async event => { event.preventDefault(); await onSaveWelcomeDua(draftDua); setIsDuaEditing(false); }} className="bg-white rounded-3xl p-4 md:p-6 w-full max-w-lg space-y-4"><h3 className="font-black text-slate-900">تعديل دعاء الدخول للمركز</h3><textarea value={draftDua} onChange={event => setDraftDua(event.target.value)} required className="w-full min-h-32 rounded-2xl border border-slate-200 p-3 text-sm leading-7" /><div className="flex justify-end gap-2"><button type="button" onClick={() => setIsDuaEditing(false)} className="px-4 py-2 rounded-xl bg-slate-100 font-bold">إلغاء</button><button type="submit" className="px-4 py-2 rounded-xl bg-emerald-800 text-white font-bold">حفظ الدعاء</button></div></form></div>}
@@ -5114,6 +5360,10 @@ export default function App() {
   const [classSchedules, setClassSchedules] = useState([]);
   const [prayerTimes, setPrayerTimes] = useState([]);
   const [parents, setParents] = useState([]);
+  const [termStartDate, setTermStartDate] = useState(null);
+  const [parentNotifications, setParentNotifications] = useState([]);
+  const [parentUnread, setParentUnread] = useState(0);
+  const auditTimersRef = useRef({});
   const [welcomeDua, setWelcomeDua] = useState(() => {
     try {
       return window.localStorage.getItem('rehan_welcome_dua') || DEFAULT_WELCOME_DUA;
@@ -5167,6 +5417,7 @@ export default function App() {
   const isParent = effectiveRole === ROLES.PARENT;
   // Money is visible to the two finance roles only.
   const canViewPayments = canRoleViewPayments(effectiveRole);
+  const canViewAudit = [ROLES.SYSTEM_ADMIN, ROLES.CENTER_MANAGER].includes(effectiveRole);
 
   // Returns true (and tells the user) when a write must be blocked because preview mode is on.
   const guardPreview = () => {
@@ -5437,26 +5688,12 @@ export default function App() {
     }
   }, [currentUser?.id]);
 
-  useEffect(() => {
-    if (!currentUser || currentUser.role === ROLES.PARENT || isPreviewing) return undefined;
-    const channel = supabase.channel('announcements-channel')
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'announcements' }, payload => {
-        const item = payload.new;
-        if (item?.is_deleted === false && (item.target_type === 'all' || String(item.target_supervisor_id) === String(currentUser.supervisorId))) {
-          setAnnouncements(previous => [item, ...previous.filter(existing => existing.id !== item.id)]);
-          if (item.priority === 'important' || item.priority === 'urgent' || item.target_type === 'personal') {
-            setToastAnnouncement(item);
-          }
-        }
-      })
-      .subscribe();
-    return () => { supabase.removeChannel(channel); };
-  }, [currentUser?.id, currentUser?.supervisorId, isPreviewing]);
+  // New announcements (and their pop-up) arrive through the periodic refresh in the live-data effect below.
 
   const visibleAnnouncements = useMemo(() => isParent ? [] : announcements.filter(item => (
-    item.target_type === 'all'
-    || String(item.target_supervisor_id) === String(currentUser?.supervisorId)
-  )), [announcements, currentUser?.supervisorId, isParent]);
+    (isGeneralSupervisor || (item.audience || 'staff') !== 'parents')
+    && (item.target_type === 'all' || String(item.target_supervisor_id) === String(currentUser?.supervisorId))
+  )), [announcements, currentUser?.supervisorId, isParent, isGeneralSupervisor]);
 
   const unreadAnnouncements = useMemo(
     () => visibleAnnouncements.filter(item => !readAnnouncementIds.includes(item.id)),
@@ -5494,6 +5731,7 @@ export default function App() {
       setWelcomeDua(normalizedDua);
       window.localStorage.setItem('rehan_welcome_dua', normalizedDua);
       setActionNotice('تم حفظ دعاء الدخول بنجاح.');
+      logAudit('UPDATE', 'center_settings', 'default', 'تعديل دعاء الدخول');
     } catch (error) {
       reportActionError('تعذر حفظ دعاء الدخول:', error);
     }
@@ -5516,6 +5754,7 @@ export default function App() {
       .upsert({ id: 'default', active_days: nextDays }, { onConflict: 'id' })
       .then(({ error }) => {
         if (error) throw error;
+        logAudit('UPDATE', 'center_settings', 'default', `تحديد أيام الدوام الرسمي: ${nextDays.join('، ')}`);
       })
       .catch(error => {
         reportActionError('تعذر حفظ أيام دوام المركز في قاعدة البيانات:', error);
@@ -5543,6 +5782,7 @@ export default function App() {
       setClassSchedules(previous => existing
         ? previous.map(item => item.id === existing.id ? mapped : item)
         : [...previous, mapped]);
+      logAudit(existing ? 'UPDATE' : 'CREATE', 'class_schedule', mapped.id, `${existing ? 'تعديل' : 'إضافة'} جدول شُعبة بتاريخ ${schedule.date}`);
       setActionNotice('تم حفظ جدول الشُعبة ومهامها.');
     } catch (error) {
       reportActionError('تعذر حفظ جدول الشُعبة:', error);
@@ -5558,6 +5798,7 @@ export default function App() {
       const mapped = (data || entries).map(mapPrayerTimeRow);
       setPrayerTimes(previous => [...previous.filter(item => !mapped.some(next => next.date === item.date)), ...mapped].sort((a, b) => a.date.localeCompare(b.date)));
       setActionNotice('تم حفظ مواقيت الصلاة بنجاح.');
+      logAudit('UPDATE', 'prayer_times', null, `حفظ مواقيت الصلاة (${entries.length} يوم)`);
     } catch (error) {
       reportActionError('تعذر حفظ مواقيت الصلاة:', error);
     }
@@ -5572,32 +5813,106 @@ export default function App() {
     setActionError(`${action} ${message}${schemaHint}`);
   };
 
-  useEffect(() => {
-    try {
-      const savedUser = window.localStorage.getItem('rehan_current_user');
-      const parsedUser = savedUser ? JSON.parse(savedUser) : null;
-      if (parsedUser) {
-        const restoredUser = {
-          id: parsedUser.id,
-          name: parsedUser.full_name || parsedUser.name || '',
-          role: normalizeRole(parsedUser.role),
-          roleTitle: parsedUser.role_title
-            || parsedUser.roleTitle
-            || getDefaultRoleTitle(parsedUser.role),
-          assignedClassId: parsedUser.assigned_class_id || parsedUser.assignedClassId || null,
-          studentIds: Array.isArray(parsedUser.studentIds) ? parsedUser.studentIds : []
-        };
-        setCurrentUser(restoredUser);
-        setLocalSession({ ...parsedUser, ...restoredUser });
-      } else {
-        setLocalSession(null);
+  // ----- Audit log (سجل العمليات): fire-and-forget; the actor's name/role come from the database -----
+  const logAudit = (actionType, entityType, entityId, summaryAr, oldData = null, newData = null) => {
+    if (!realUser?.id || isPreviewing) return;
+    supabase.rpc('log_audit', {
+      p_actor_id: realUser.id, p_action_type: actionType, p_entity_type: entityType,
+      p_entity_id: entityId ? String(entityId) : null, p_summary_ar: summaryAr, p_old_data: oldData, p_new_data: newData
+    }).then(({ data, error }) => {
+      const result = Array.isArray(data) ? data[0] : data;
+      if (error || result?.success === false) {
+        console.error('Audit log failed:', error || result?.message);
+        setActionNotice('تم الحفظ، لكن تعذر تسجيل العملية في سجل العمليات.');
       }
+    });
+  };
+  // repeated edits of the same record within 8 s become one log line (typing in a score field)
+  const logAuditCoalesced = (key, ...args) => {
+    window.clearTimeout(auditTimersRef.current[key]);
+    auditTimersRef.current[key] = window.setTimeout(() => { delete auditTimersRef.current[key]; logAudit(...args); }, 8000);
+  };
+
+  // ----- Parent notifications -----
+  const notifyParentsOf = async (student, kind, dateISO, shouldNotify, dayName = '') => {
+    try {
+      const label = kind === 'absent' ? 'غياب' : 'تقصير';
+      const { data, error } = shouldNotify
+        ? await supabase.rpc('notify_student_parents', {
+            p_actor_id: realUser.id, p_student_id: student.id, p_kind: kind, p_notif_date: dateISO,
+            p_title: `${label} ${student.name}`,
+            p_body: kind === 'absent'
+              ? `سُجّل غياب ${student.name} بتاريخ ${dateISO}${dayName ? ` (${dayName})` : ''}. نرجو التواصل مع مشرف الشعبة.`
+              : `سجّل المشرف ملاحظة تقصير على ${student.name} بتاريخ ${dateISO}${dayName ? ` (${dayName})` : ''}. نرجو متابعته.`
+          })
+        : await supabase.rpc('retract_student_notification', {
+            p_actor_id: realUser.id, p_student_id: student.id, p_kind: kind, p_notif_date: dateISO
+          });
+      if (error) throw error;
+      const result = Array.isArray(data) ? data[0] : data;
+      if (result?.success === false) throw new Error(result.message);
     } catch (error) {
-      console.error('Failed to restore local login session:', error);
-      setAuthError('تعذر استعادة جلسة الدخول المحلية.');
-    } finally {
-      setAuthLoading(false);
+      console.error('Parent notification failed:', error);
+      setActionNotice('تم الحفظ، لكن تعذر إرسال إشعار ولي الأمر.');
     }
+  };
+
+  const loadParentNotifications = async () => {
+    if (realRole !== ROLES.PARENT || !realUser?.id) return;
+    const { data, error } = await supabase.rpc('list_parent_notifications', { p_user_id: realUser.id, p_limit: 50 });
+    const result = Array.isArray(data) ? data[0] : data;
+    if (error || !result?.success) { if (error) console.error('Failed to load notifications:', error); return; }
+    setParentNotifications(result.rows || []);
+    setParentUnread(Number(result.unread) || 0);
+  };
+
+  const handleMarkNotificationsRead = async (ids = null) => {
+    if (guardPreview() || realRole !== ROLES.PARENT) return;
+    const { data, error } = await supabase.rpc('mark_parent_notifications_read', { p_user_id: realUser.id, p_ids: ids });
+    const result = Array.isArray(data) ? data[0] : data;
+    if (error || !result?.success) { console.error('Failed to mark notifications read:', error || result?.message); return; }
+    setParentNotifications(prev => prev.map(item => (!ids || ids.includes(item.id) ? { ...item, is_read: true } : item)));
+    setParentUnread(prev => (ids ? Math.max(0, prev - ids.length) : 0));
+  };
+
+  const handleChangeTermStart = async (value) => {
+    if (guardPreview() || !isGeneralSupervisor) return;
+    const next = ISO_RE.test(value || '') ? value : null;
+    const previous = termStartDate;
+    setTermStartDate(next);
+    try {
+      const { error } = await supabase.from('center_settings').upsert({ id: 'default', term_start_date: next }, { onConflict: 'id' });
+      if (error) throw error;
+      logAudit('UPDATE', 'center_settings', 'default', `تحديد بداية الفصل (الأسبوع الأول) بتاريخ ${next || 'غير محدد'}`, { term_start_date: previous }, { term_start_date: next });
+    } catch (error) {
+      setTermStartDate(previous);
+      reportActionError('تعذر حفظ بداية الفصل:', error);
+    }
+  };
+
+  // Restores the saved session and re-checks it with the server (expired / disabled accounts are rejected).
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const restored = await restoreSession();
+        if (!active) return;
+        if (restored.user) {
+          setCurrentUser(restored.user);
+          setLocalSession(restored.user);
+        } else {
+          setCurrentUser(null);
+          setLocalSession(null);
+          if (restored.status === 'invalid' && restored.message) setAuthError(restored.message);
+        }
+      } catch (error) {
+        console.error('Failed to restore login session:', error);
+        if (active) setAuthError('تعذر استعادة جلسة الدخول.');
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    })();
+    return () => { active = false; };
   }, []);
 
   const handleLogin = async (identifier, password) => {
@@ -5617,20 +5932,12 @@ export default function App() {
         return;
       }
 
-      const loggedUser = {
-        id: result.id,
-        name: result.name || result.full_name || '',
-        username: result.username || normalizedIdentifier,
-        role: normalizeRole(result.role),
-        roleTitle: result.role_title
-          || result.roleTitle
-          || getDefaultRoleTitle(result.role),
-        assignedClassId: result.assigned_class_id || result.assignedClassId || null,
-        supervisorId: result.supervisor_id || null,
-        studentIds: Array.isArray(result.student_ids) ? result.student_ids : [],
-        signedInAt: new Date().toISOString()
-      };
-      window.localStorage.setItem('rehan_current_user', JSON.stringify(loggedUser));
+      const loggedUser = buildSessionUser(result, result.token, normalizedIdentifier);
+      if (!loggedUser.token) {
+        setAuthError('تعذر إنشاء جلسة الدخول. تأكد من تشغيل ملف 01_session_foundation.sql في قاعدة البيانات.');
+        return;
+      }
+      saveSession(loggedUser);
       setLocalSession(loggedUser);
       setCurrentUser(loggedUser);
     } catch (error) {
@@ -5643,7 +5950,7 @@ export default function App() {
 
   const handleLogout = async () => {
     try {
-      window.localStorage.removeItem('rehan_current_user');
+      await endSession();
       setPreviewConfig(null);
       setLocalSession(null);
       setCurrentUser(null);
@@ -5659,14 +5966,12 @@ export default function App() {
 
   useEffect(() => {
     let isMounted = true;
-    let loadingTimer;
-    const loadingStartedAt = Date.now();
-    const minimumLoadingDuration = 5000;
 
     const fetchInitialData = async () => {
       if (!localSession) return;
       setIsLoading(true);
       setLoadError('');
+      const isParentSession = localSession.role === ROLES.PARENT;
 
       const { data: classesData, error: classesError } = await supabase
         .from('classes')
@@ -5674,31 +5979,31 @@ export default function App() {
         .eq('is_deleted', false);
       if (classesError) throw classesError;
 
-      const { data: supervisorsData, error: supervisorsError } = await supabase
-        .from('supervisors')
-        .select('*')
-        .eq('is_deleted', false)
-        .order('created_at', { ascending: true });
-      if (supervisorsError) throw supervisorsError;
+      // parents never read the staff tables (supervisors, shifts) or the whole students table
+      let supervisorsData = [];
+      if (!isParentSession) {
+        const { data, error: supervisorsError } = await supabase
+          .from('supervisors')
+          .select('*')
+          .eq('is_deleted', false)
+          .order('created_at', { ascending: true });
+        if (supervisorsError) throw supervisorsError;
+        supervisorsData = data || [];
+      }
 
-      const { data: studentsData, error: studentsError } = await supabase
-        .from('students')
-        .select('*')
-        .eq('is_deleted', false);
-      if (studentsError) throw studentsError;
+      const studentsData = await fetchStudentsFor(localSession);
 
-      const { data: shiftsData, error: shiftsError } = await supabase
-        .from('supervisor_shifts')
-        .select('*')
-        .order('shift_date', { ascending: false });
-      if (shiftsError) throw shiftsError;
+      let shiftsData = [];
+      if (!isParentSession) {
+        const { data, error: shiftsError } = await supabase
+          .from('supervisor_shifts')
+          .select('*')
+          .order('shift_date', { ascending: false });
+        if (shiftsError) throw shiftsError;
+        shiftsData = data || [];
+      }
 
-      const { data: announcementsData, error: announcementsError } = await supabase
-        .from('announcements')
-        .select('*')
-        .eq('is_deleted', false)
-        .order('created_at', { ascending: false });
-      if (announcementsError) throw announcementsError;
+      const announcementsData = await fetchAnnouncementsFor(localSession);
 
       const { data: schedulesData, error: schedulesError } = await supabase
         .from('class_schedules')
@@ -5718,7 +6023,7 @@ export default function App() {
 
       const { data: centerSettingsData, error: centerSettingsError } = await supabase
         .from('center_settings')
-        .select('active_days')
+        .select('active_days, term_start_date')
         .eq('id', 'default')
         .maybeSingle();
       if (centerSettingsError) {
@@ -5744,7 +6049,7 @@ export default function App() {
       ));
       const formattedShifts = (shiftsData || []).map(row => mapShiftRow(row, allSupervisors));
 
-      if (formattedSupervisors.length === 0) {
+      if (!isParentSession && formattedSupervisors.length === 0) {
         throw new Error('No supervisors were found in the supervisors table.');
       }
 
@@ -5758,6 +6063,7 @@ export default function App() {
       setClassSchedules((schedulesData || []).map(mapScheduleRow));
       setPrayerTimes((prayerTimesData || []).map(mapPrayerTimeRow));
       setParents(parentsData);
+      setTermStartDate(centerSettingsData?.term_start_date || null);
       if (loadedCenterDays) {
         setActiveCenterDays(loadedCenterDays);
       }
@@ -5794,20 +6100,124 @@ export default function App() {
         setLoadError('تعذر تحميل بيانات المركز من قاعدة البيانات. تحقق من الاتصال وإعدادات Supabase ثم حاول مرة أخرى.');
       })
       .finally(() => {
-        const remainingDuration = Math.max(
-          0,
-          minimumLoadingDuration - (Date.now() - loadingStartedAt)
-        );
-        loadingTimer = window.setTimeout(() => {
-          if (isMounted) setIsLoading(false);
-        }, remainingDuration);
+        if (isMounted) setIsLoading(false);
       });
 
     return () => {
       isMounted = false;
-      if (loadingTimer) window.clearTimeout(loadingTimer);
     };
   }, [reloadKey, localSession]);
+
+  // ----- Realtime: students (attendance + rubrics + passports), announcements, center settings -----
+  // The event only says "something changed": the data is re-read through the same role-safe queries
+  // (parents use the RPC, so no staff-only row ever arrives through the socket).
+  useEffect(() => {
+    if (!localSession?.id || isLoading) return undefined;
+    const session = localSession;
+    const timers = {};
+    let knownAnnouncementIds = new Set((announcements || []).map(item => String(item.id)));
+    const refetch = {
+      students: async () => {
+        const rows = await fetchStudentsFor(session);
+        setStudents(rows.map(mapStudentRow).map(student => (
+          canRoleViewPayments(session.role) ? student : { ...student, tuitionPaid: null, tuitionAmount: null }
+        )));
+      },
+      announcements: async () => {
+        const next = await fetchAnnouncementsFor(session);
+        setAnnouncements(next);
+        if (session.role !== ROLES.PARENT) {
+          const popup = next.find(item => (
+            !knownAnnouncementIds.has(String(item.id))
+            && (isManagementRole(session.role) || (item.audience || 'staff') !== 'parents')
+            && (item.target_type === 'all' || String(item.target_supervisor_id) === String(session.supervisorId))
+            && (item.priority === 'important' || item.priority === 'urgent' || item.target_type === 'personal')
+          ));
+          if (popup) setToastAnnouncement(popup);
+        }
+        knownAnnouncementIds = new Set(next.map(item => String(item.id)));
+      },
+      settings: async () => {
+        const { data, error } = await supabase.from('center_settings')
+          .select('active_days, term_start_date, welcome_dua').eq('id', 'default').maybeSingle();
+        if (error) throw error;
+        const days = normalizeCenterDays(data?.active_days);
+        if (days) setActiveCenterDays(prev => (prev.join('|') === days.join('|') ? prev : days));
+        setTermStartDate(data?.term_start_date || null);
+        if (data?.welcome_dua?.trim()) setWelcomeDua(data.welcome_dua.trim());
+      }
+    };
+    const schedule = (key) => {
+      window.clearTimeout(timers[key]);
+      timers[key] = window.setTimeout(async () => {
+        const el = document.activeElement; // never replace the list while someone is typing a score
+        if (key === 'students' && el && ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) { schedule(key); return; }
+        try { await refetch[key](); } catch (error) { console.error(`Realtime refresh failed (${key}):`, error); }
+      }, 1200);
+    };
+    const channel = supabase.channel(`live-${session.id}`);
+    [['students', 'students'], ['announcements', 'announcements'], ['center_settings', 'settings']].forEach(([table, key]) => {
+      channel.on('postgres_changes', { event: '*', schema: 'public', table }, () => schedule(key));
+    });
+    channel.subscribe();
+    // Realtime sockets do not carry the session header, so the database may not deliver events to them:
+    // refresh every 30 seconds (and when the tab becomes visible again) as the dependable path.
+    const refreshAll = () => Object.keys(refetch).forEach(key => schedule(key));
+    const poll = window.setInterval(() => { if (document.visibilityState !== 'hidden') refreshAll(); }, 30000);
+    const onVisible = () => { if (document.visibilityState === 'visible') refreshAll(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      Object.values(timers).forEach(timer => window.clearTimeout(timer));
+      window.clearInterval(poll);
+      document.removeEventListener('visibilitychange', onVisible);
+      supabase.removeChannel(channel);
+    };
+  }, [localSession?.id, localSession?.role, isLoading]);
+
+  // Session watchdog: an expired session or a disabled account signs the user out; a changed role or class is applied.
+  useEffect(() => {
+    if (!localSession?.id) return undefined;
+    let stopped = false;
+    const check = async () => {
+      if (stopped || document.visibilityState === 'hidden') return;
+      const { data, error } = await supabase.rpc('validate_app_session');
+      if (stopped || error) return; // network problem: try again on the next tick
+      const result = Array.isArray(data) ? data[0] : data;
+      if (!result?.success) {
+        stopped = true;
+        await handleLogout();
+        setAuthError(result?.message || 'انتهت الجلسة. يرجى تسجيل الدخول من جديد.');
+        return;
+      }
+      const fresh = buildSessionUser(result, localSession.token, localSession.username || '', localSession.signedInAt || null);
+      if (fresh.role !== localSession.role || String(fresh.assignedClassId || '') !== String(localSession.assignedClassId || '')) {
+        saveSession(fresh);
+        setLocalSession(fresh); // reloads the data for the new role / class
+      }
+    };
+    const timer = window.setInterval(check, 30000);
+    const onVisible = () => { if (document.visibilityState === 'visible') check(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [localSession?.id, localSession?.role, localSession?.assignedClassId]);
+
+  // Parent notification feed: poll (parent_notifications has no RLS policies, so Realtime cannot deliver it)
+  useEffect(() => {
+    if (realRole !== ROLES.PARENT || !realUser?.id) {
+      setParentNotifications([]);
+      setParentUnread(0);
+      return undefined;
+    }
+    loadParentNotifications();
+    const timer = window.setInterval(loadParentNotifications, 30000);
+    const onVisible = () => { if (document.visibilityState === 'visible') loadParentNotifications(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+  }, [realUser?.id, realRole]);
 
   const pendingStudents = useMemo(() => {
     return students.filter(s => s.status === 'pending_approval');
@@ -5848,6 +6258,7 @@ export default function App() {
 
       const newStudent = mapStudentRow(data);
       setStudents(prev => [newStudent, ...prev]);
+      logAudit('CREATE', 'student', newStudent.id, `تسجيل الطالب «${newStudent.name}» ${isGeneral ? 'واعتماده' : '(بانتظار الاعتماد)'}`);
       if (isGeneral) {
         setActiveStudentId(newStudent.id);
       }
@@ -5874,6 +6285,7 @@ export default function App() {
       setStudents(prev => prev.map(st => (
         st.id === studentId ? { ...st, status: 'approved', passport } : st
       )));
+      logAudit('UPDATE', 'student', studentId, `اعتماد الطالب «${targetStudent.name}»`);
     } catch (error) {
       reportActionError('تعذر اعتماد الطالب:', error);
     }
@@ -5882,6 +6294,7 @@ export default function App() {
   const handleUpdateStudent = async (updatedStudent) => {
     if (guardPreview()) return;
     try {
+      const before = students.find(s => s.id === updatedStudent.id);
       const { error } = await supabase
         .from('students')
         .update({
@@ -5898,6 +6311,9 @@ export default function App() {
           ? { ...s, ...updatedStudent, juzMemorized: Number(updatedStudent.juzMemorized) || 0 }
           : s
       )));
+      logAudit('UPDATE', 'student', updatedStudent.id, `تعديل بيانات الطالب «${updatedStudent.name}»`,
+        before ? { name: before.name, classId: before.classId, juzMemorized: before.juzMemorized, guardianPhone: before.guardianPhone } : null,
+        { name: updatedStudent.name, classId: updatedStudent.classId, juzMemorized: updatedStudent.juzMemorized, guardianPhone: updatedStudent.guardianPhone });
     } catch (error) {
       reportActionError('تعذر تعديل بيانات الطالب:', error);
       return;
@@ -5987,6 +6403,7 @@ export default function App() {
           data: { ...item, isDeleted: true, deletedAt }
         }, ...prev]);
       }
+      logAudit('DELETE', type, item.id, `نقل ${{ student: 'الطالب', supervisor: 'المشرف', class: 'الشعبة' }[type]} «${item.name}» إلى سلة المهملات`);
       setConfirmDeleteModal({ isOpen: false, item: null, type: null });
     } catch (error) {
       reportActionError('تعذر نقل العنصر إلى سلة المهملات:', error);
@@ -6028,6 +6445,7 @@ export default function App() {
         setClasses(prev => [...prev, mapClassRow(data)]);
       }
       setTrashItems(prev => prev.filter(t => t.id !== trashId));
+      logAudit('UPDATE', entry.type, entry.data.id, `استعادة «${entry.data.name}» من سلة المهملات`);
     } catch (error) {
       reportActionError('تعذر استعادة العنصر:', error);
     }
@@ -6071,6 +6489,7 @@ export default function App() {
         if (error) throw error;
       }
       setTrashItems(prev => prev.filter(t => t.id !== trashId));
+      logAudit('DELETE', entry.type, entry.data.id, `حذف «${entry.data.name}» نهائياً`);
       setActionError('');
       setActionNotice(
           entry.type === 'class'
@@ -6099,6 +6518,7 @@ export default function App() {
         .single();
       if (error) throw error;
       setClasses(prev => [...prev, mapClassRow(data)]);
+      logAudit('CREATE', 'class', data.id, `إضافة الشُعبة «${data.name}»`);
     } catch (error) {
       reportActionError('تعذر إضافة الشُعبة:', error);
     }
@@ -6124,6 +6544,7 @@ export default function App() {
           ? { ...c, ...updatedClass, capacity: Number(updatedClass.capacity) }
           : c
       )));
+      logAudit('UPDATE', 'class', updatedClass.id, `تعديل بيانات الشُعبة «${updatedClass.name}»`);
     } catch (error) {
       reportActionError('تعذر تعديل بيانات الشُعبة:', error);
     }
@@ -6138,11 +6559,13 @@ export default function App() {
         content: announcement.content,
         target_type: announcement.targetType,
         target_supervisor_id: announcement.targetType === 'personal' ? announcement.targetSupervisorId : null,
+        audience: announcement.targetType === 'personal' ? 'staff' : (['all', 'staff', 'parents'].includes(announcement.audience) ? announcement.audience : 'staff'),
         priority: announcement.priority,
         is_deleted: false
       }]).select().single();
       if (error) throw error;
       setAnnouncements(prev => [data, ...prev]);
+      logAudit('CREATE', 'announcement', data.id, `نشر تعميم «${data.title}» (${{ all: 'الجميع', staff: 'المشرفين فقط', parents: 'أولياء الأمور' }[data.audience] || 'المشرفين فقط'})`);
     } catch (error) {
       reportActionError('تعذر نشر التعميم:', error);
     }
@@ -6155,6 +6578,7 @@ export default function App() {
       const { error } = await supabase.from('announcements').update({ is_deleted: true }).eq('id', announcementId);
       if (error) throw error;
       setAnnouncements(prev => prev.filter(item => item.id !== announcementId));
+      logAudit('DELETE', 'announcement', announcementId, 'حذف تعميم');
     } catch (error) {
       reportActionError('تعذر حذف التعميم:', error);
     }
@@ -6192,6 +6616,7 @@ export default function App() {
       }
       const newSupervisor = mapSupervisorRow(result.supervisor || result);
       setSupervisors(prev => [...prev, newSupervisor]);
+      logAudit('CREATE', 'supervisor', newSupervisor.id, `إنشاء حساب «${supData.name}» بدور ${ROLE_LABELS[normalizeRole(supData.role)]}`);
       setActionError('');
       setActionNotice('تمت إضافة المشرف وحساب الدخول بنجاح.');
       return true;
@@ -6216,39 +6641,29 @@ export default function App() {
       return;
     }
     try {
-      const { error } = await supabase
-        .from('supervisors')
-        .update({
-          name: updatedSup.name,
-          role: updatedSup.role,
-          role_title: updatedSup.roleTitle,
-          assigned_class_id: updatedSup.assignedClassId || null,
-          phone: updatedSup.phone || null,
-          national_id: updatedSup.nationalId || null,
-          qualification: updatedSup.qualification || null,
-          specialty: updatedSup.specialty || null
-        })
-        .eq('id', updatedSup.id);
+      // One server call updates the supervisor, the login account and (when changed) the role together,
+      // and re-checks the permission rules on the server.
+      const { data: updateResult, error } = await supabase.rpc('update_supervisor_profile', {
+        p_supervisor_id: updatedSup.id,
+        p_name: updatedSup.name,
+        p_role: normalizeRole(updatedSup.role),
+        p_role_title: updatedSup.roleTitle,
+        p_assigned_class_id: updatedSup.assignedClassId || null,
+        p_phone: updatedSup.phone || null,
+        p_national_id: updatedSup.nationalId || null,
+        p_qualification: updatedSup.qualification || null,
+        p_specialty: updatedSup.specialty || null
+      });
       if (error) throw error;
-      if (roleChanged) {
-        // Login reads the role from app_users, so both tables must change together.
-        const { data: roleResult, error: roleError } = await supabase.rpc('set_supervisor_role', {
-          p_supervisor_id: updatedSup.id,
-          p_role: normalizeRole(updatedSup.role),
-          p_role_title: updatedSup.roleTitle
-        });
-        if (roleError) throw roleError;
-        const roleOutcome = Array.isArray(roleResult) ? roleResult[0] : roleResult;
-        if (roleOutcome && roleOutcome.success === false) throw new Error(roleOutcome.message || 'تعذر تحديث دور الحساب.');
-      }
-      if (updatedSup.userId) {
-        const { error: appUserError } = await supabase
-          .from('app_users')
-          .update({ assigned_class_id: updatedSup.assignedClassId || null })
-          .eq('id', updatedSup.userId);
-        if (appUserError) throw appUserError;
-      }
+      const updateOutcome = Array.isArray(updateResult) ? updateResult[0] : updateResult;
+      if (!updateOutcome?.success) throw new Error(updateOutcome?.message || 'تعذر تعديل المشرف.');
       setSupervisors(prev => prev.map(s => (s.id === updatedSup.id ? updatedSup : s)));
+      logAudit('UPDATE', 'supervisor', updatedSup.id, `تعديل بيانات المشرف «${updatedSup.name}»`);
+      if (roleChanged) {
+          logAudit('ROLE_CHANGE', 'supervisor', updatedSup.id,
+            `تغيير دور «${updatedSup.name}» من ${ROLE_LABELS[normalizeRole(previousSup.role)]} إلى ${ROLE_LABELS[normalizeRole(updatedSup.role)]}`,
+            { role: normalizeRole(previousSup.role) }, { role: normalizeRole(updatedSup.role) });
+      }
     } catch (error) {
       reportActionError('تعذر تعديل المشرف:', error);
     }
@@ -6266,9 +6681,54 @@ export default function App() {
         || (!isParent && String(targetStudent.classId) === String(currentUser?.assignedClassId))
       );
     if (!canUpdate) return;
-    const passportToSave = isOwnChild
-      ? mergeParentPrayerEdits(targetStudent.passport, newPassport)
-      : newPassport;
+    const passportToSave = JSON.parse(JSON.stringify(
+      isOwnChild ? mergeParentPrayerEdits(targetStudent.passport, newPassport) : newPassport
+    ));
+
+    const anchor = getTermAnchor(termStartDate);
+    const todayISO = toISODate();
+    const todayWeek = weekIndexOf(new Date(), anchor);
+    const flagChanges = []; // "مقصر" toggled on/off for a day that has already started
+
+    (passportToSave.sections || []).forEach((section, sectionIndex) => {
+      const oldPages = targetStudent.passport?.sections?.[sectionIndex]?.pages || [];
+      let rubricOrdinal = 0;
+      (section.pages || []).forEach((page, pageIndex) => {
+        const oldPage = oldPages[pageIndex];
+        // parent's prayer entries -> that day's "الصلاة" score on the supervisor sheet (manual supervisor score wins)
+        if (isOwnChild && page.type === 'prayer_tracking') {
+          const oldRows = new Map((oldPage?.prayerData || []).map(row => [row.day, row]));
+          (page.prayerData || []).forEach(row => {
+            const before = oldRows.get(row.day);
+            if (before && !PRAYERS_LIST.some(p => before[p.key] !== row[p.key])) return;
+            if (!activeCenterDays.includes(row.day)) return;
+            const date = sheetDate(anchor, prayerPageWeek(sectionIndex, todayWeek), row.day);
+            if (date > todayISO) return; // future dates are kept but never synced or counted
+            const target = locateRubricPage(passportToSave, anchor, date);
+            if (!target) return;
+            const record = getOrCreateRubricRecord(target.page, target.day);
+            if (record.prayerManual) return;
+            record.prayerFollowup = clampRubricValue('prayerFollowup', prayerScoreFromRow(row));
+            record.prayerAuto = false;
+            record.prayerFromParent = true;
+          });
+        }
+        if (page.type === 'supervisor_rubric') {
+          const week = sectionIndex * 2 + rubricOrdinal;
+          rubricOrdinal += 1;
+          if (!isOwnChild) {
+            (page.records || []).forEach(record => {
+              const before = (oldPage?.records || []).find(item => item.day === record.day);
+              if (Boolean(before?.negligent) === Boolean(record.negligent)) return;
+              const date = sheetDate(anchor, week, record.day);
+              if (date <= todayISO && activeCenterDays.includes(record.day)) {
+                flagChanges.push({ date, day: record.day, on: Boolean(record.negligent) });
+              }
+            });
+          }
+        }
+      });
+    });
 
     try {
       const { error } = await supabase
@@ -6277,6 +6737,11 @@ export default function App() {
         .eq('id', studentId);
       if (error) throw error;
       setStudents(prev => prev.map(st => (st.id === studentId ? { ...st, passport: passportToSave } : st)));
+      logAuditCoalesced(`passport:${studentId}`, 'UPDATE', 'passport', studentId,
+        `${isOwnChild ? 'تسجيل ولي الأمر لصلوات' : 'تعديل جواز'} الطالب «${targetStudent.name}»`);
+      for (const change of flagChanges) {
+        await notifyParentsOf(targetStudent, 'negligent', change.date, change.on, change.day);
+      }
     } catch (error) {
       reportActionError('تعذر حفظ جواز الطالب:', error);
     }
@@ -6292,24 +6757,58 @@ export default function App() {
       return;
     }
 
-    const currentStatus = targetStudent.attendanceRecords?.[day] || 'absent';
+    const dateISO = currentWeekDate(day);
+    if (dateISO > toISODate() || !activeCenterDays.includes(day)) {
+      setActionNotice('لا يمكن تسجيل الحضور ليوم لم يحن بعد أو ليس من أيام الدوام الرسمي.');
+      return;
+    }
+
+    const previousRecorded = targetStudent.attendanceRecords?.[dateISO]; // undefined = never marked
+    const currentStatus = previousRecorded || 'absent';
     const nextStatus = attendanceStatuses.includes(requestedStatus)
       ? requestedStatus
       : attendanceStatuses[(attendanceStatuses.indexOf(currentStatus) + 1) % attendanceStatuses.length];
-    const attendanceRecords = {
-      ...targetStudent.attendanceRecords,
-      [day]: nextStatus
-    };
+    const attendanceRecords = { ...targetStudent.attendanceRecords, [dateISO]: nextStatus };
+
+    // Present => the sheet's "الصلاة" score defaults to 10 (still editable). Never overrides a
+    // supervisor's manual score or a score computed from the parent's entries.
+    let passport = targetStudent.passport;
+    let passportChanged = false;
+    if (passport?.sections) {
+      const draft = JSON.parse(JSON.stringify(passport));
+      const target = locateRubricPage(draft, getTermAnchor(termStartDate), dateISO);
+      if (target) {
+        const record = getOrCreateRubricRecord(target.page, target.day);
+        if (nextStatus === 'present' && !record.prayerManual && !record.prayerFromParent && Number(record.prayerFollowup) === 0) {
+          record.prayerFollowup = 10;
+          record.prayerAuto = true;
+          passportChanged = true;
+        } else if (nextStatus !== 'present' && record.prayerAuto && !record.prayerManual) {
+          record.prayerFollowup = 0;
+          record.prayerAuto = false;
+          passportChanged = true;
+        }
+        if (passportChanged) passport = draft;
+      }
+    }
 
     try {
       const { error } = await supabase
         .from('students')
-        .update({ attendance_records: attendanceRecords })
+        .update(passportChanged ? { attendance_records: attendanceRecords, passport_data: passport } : { attendance_records: attendanceRecords })
         .eq('id', studentId);
       if (error) throw error;
       setStudents(prev => prev.map(st => (
-        st.id === studentId ? { ...st, attendanceRecords } : st
+        st.id === studentId ? { ...st, attendanceRecords, passport } : st
       )));
+      logAuditCoalesced(`att:${studentId}:${dateISO}`, 'UPDATE', 'attendance', studentId,
+        `تسجيل ${ATTENDANCE_LABELS[nextStatus]} للطالب «${targetStudent.name}» يوم ${day} (${dateISO})`,
+        { status: previousRecorded || null }, { status: nextStatus });
+      if (nextStatus === 'absent' && previousRecorded !== 'absent') {
+        await notifyParentsOf(targetStudent, 'absent', dateISO, true, day);
+      } else if (nextStatus !== 'absent' && previousRecorded === 'absent') {
+        await notifyParentsOf(targetStudent, 'absent', dateISO, false);
+      }
     } catch (error) {
       reportActionError('تعذر حفظ حضور الطالب:', error);
     }
@@ -6336,6 +6835,7 @@ export default function App() {
           ? { ...st, tuitionPaid: nextPaidStatus, tuitionAmount: nextPaidStatus ? 15 : 0 }
           : st
       )));
+      logAudit('UPDATE', 'tuition', studentId, `${nextPaidStatus ? 'تسجيل سداد' : 'إلغاء سداد'} رسوم الطالب «${targetStudent.name}»`);
     } catch (error) {
       reportActionError('تعذر تحديث الرسوم:', error);
     }
@@ -6374,6 +6874,7 @@ export default function App() {
         .single();
       if (error) throw error;
       setShifts(prev => [mapShiftRow(data, supervisors), ...prev]);
+      logAudit('CREATE', 'shift', data.id, `تسجيل دوام ${data.shift_date}`);
     } catch (error) {
       reportActionError('تعذر بدء جلسة الدوام:', error);
     }
@@ -6397,6 +6898,7 @@ export default function App() {
       setShifts(prev => prev.map(sh => (
         sh.id === shiftId ? { ...sh, endTime: timeStr, durationMinutes: duration } : sh
       )));
+      logAudit('UPDATE', 'shift', shiftId, 'إنهاء جلسة دوام');
     } catch (error) {
       reportActionError('تعذر إنهاء جلسة الدوام:', error);
     }
@@ -6431,6 +6933,7 @@ export default function App() {
         .single();
       if (error) throw error;
       setShifts(prev => [mapShiftRow(data, supervisors), ...prev]);
+      logAudit('CREATE', 'shift', data.id, `طلب دوام يدوي ${manualData.date}`);
     } catch (error) {
       reportActionError('تعذر إرسال طلب الدوام اليدوي:', error);
     }
@@ -6446,6 +6949,7 @@ export default function App() {
         .eq('id', shiftId);
       if (error) throw error;
       setShifts(prev => prev.map(sh => (sh.id === shiftId ? { ...sh, approved: true } : sh)));
+      logAudit('UPDATE', 'shift', shiftId, 'اعتماد سجل دوام');
     } catch (error) {
       reportActionError('تعذر اعتماد سجل الدوام:', error);
     }
@@ -6466,6 +6970,7 @@ export default function App() {
         .eq('id', updatedShift.id);
       if (error) throw error;
       setShifts(prev => prev.map(sh => (sh.id === updatedShift.id ? updatedShift : sh)));
+      logAudit('UPDATE', 'shift', updatedShift.id, `تعديل سجل دوام ${updatedShift.date}`);
     } catch (error) {
       reportActionError('تعذر تعديل سجل الدوام:', error);
     }
@@ -6489,6 +6994,7 @@ export default function App() {
         return false;
       }
       setParents(prev => [...prev, result.parent]);
+      logAudit('CREATE', 'parent', result.parent?.id, `إنشاء حساب ولي أمر «${parentData.name}»`);
       setActionError('');
       setActionNotice('تم إنشاء حساب ولي الأمر بنجاح.');
       return true;
@@ -6510,6 +7016,7 @@ export default function App() {
       const result = Array.isArray(data) ? data[0] : data;
       if (!result?.success) throw new Error(result?.message || 'تعذر تحديث الحساب.');
       setParents(prev => prev.map(item => item.id === parentId ? { ...item, is_active: isActive } : item));
+      logAudit('UPDATE', 'parent', parentId, `${isActive ? 'تفعيل' : 'إيقاف'} حساب ولي أمر`);
     } catch (error) {
       reportActionError('تعذر تحديث حساب ولي الأمر:', error);
     }
@@ -6535,6 +7042,8 @@ export default function App() {
 
     items.push({ id: 'classes', label: isGeneralSupervisor ? 'إدارة الشُعب' : 'بيانات شُعبتي وطلابي', icon: Layers });
 
+    if (canViewAudit) items.push({ id: 'audit', label: 'سجل العمليات', icon: Shield });
+
     if (isGeneralSupervisor) {
       items.push({ id: 'supervisors', label: 'شؤون المشرفين والدوام', icon: Shield });
       items.push({ id: 'parents', label: 'حسابات أولياء الأمور', icon: Users });
@@ -6543,7 +7052,7 @@ export default function App() {
     }
 
     return items;
-  }, [isGeneralSupervisor, isParent, canViewPayments]);
+  }, [isGeneralSupervisor, isParent, canViewPayments, canViewAudit]);
 
   // Tabs pinned to the phone's bottom bar; everything else lives in the "المزيد" menu.
   const bottomNavItems = ['dashboard', 'passport', 'analytics', 'self_attendance']
@@ -6557,6 +7066,10 @@ export default function App() {
   useEffect(() => {
     if (activeTab === 'tuition' && !canViewPayments) setActiveTab('dashboard');
   }, [activeTab, canViewPayments]);
+
+  useEffect(() => {
+    if (activeTab === 'audit' && !canViewAudit) setActiveTab('dashboard');
+  }, [activeTab, canViewAudit]);
 
   // Apply the personal landing tab (and a parent's default child) once after each login.
   useEffect(() => {
@@ -6649,6 +7162,7 @@ export default function App() {
   return (
     <AccessContext.Provider value={accessValue}>
     <UserSettingsContext.Provider value={userSettings}>
+    <TermContext.Provider value={{ termStartDate, onChangeTermStart: isGeneralSupervisor ? handleChangeTermStart : null }}>
     <div
       dir="rtl"
       className="min-h-screen bg-[#F4F6F8] text-slate-800 font-sans leading-relaxed overflow-x-clip pb-24 md:pb-12 [&_input]:bg-white [&_input]:text-slate-900 [&_select]:bg-white [&_select]:text-slate-900"
@@ -6978,6 +7492,10 @@ export default function App() {
             activeCenterDays={activeCenterDays}
             currentUser={currentUser}
             onOpenPassport={(id) => { setActiveStudentId(id); setActiveTab('passport'); }}
+            notifications={parentNotifications}
+            unreadCount={parentUnread}
+            onMarkNotificationsRead={handleMarkNotificationsRead}
+            announcements={announcements.filter(item => ['all', 'parents'].includes(item.audience || 'staff') && (item.target_type || 'all') === 'all')}
           />
         )}
         {activeTab === 'dashboard' && !isParent && (
@@ -7075,6 +7593,8 @@ export default function App() {
             onSavePrayerTimes={handleSavePrayerTimes}
           />
         )}
+
+        {activeTab === 'audit' && canViewAudit && <AuditLogView userId={realUser?.id} />}
 
         {activeTab === 'tuition' && canViewPayments && (
           <TuitionManagementView
@@ -7328,6 +7848,7 @@ export default function App() {
         <MySettingsModal
           settings={userSettings}
           role={realRole}
+          userId={realUser?.id}
           navItems={navItems}
           classes={classes}
           kids={roleScopedStudents}
@@ -7339,6 +7860,7 @@ export default function App() {
         />
       )}
     </div>
+    </TermContext.Provider>
     </UserSettingsContext.Provider>
     </AccessContext.Provider>
   );
