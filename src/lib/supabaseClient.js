@@ -32,6 +32,14 @@ function readStoredToken() {
 
 let sessionToken = readStoredToken();
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === STORAGE_KEY || event.key === null) {
+      sessionToken = readStoredToken();
+    }
+  });
+}
+
 export function setSessionToken(token) {
   sessionToken = typeof token === 'string' && token ? token : null;
 }

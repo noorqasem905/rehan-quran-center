@@ -42,7 +42,7 @@ import {
   Settings
 } from 'lucide-react';
 import { supabase } from './lib/supabaseClient';
-import { buildSessionUser, saveSession, restoreSession, endSession } from './lib/appSession.js';
+import { buildSessionUser, saveSession, restoreSession, endSession, SESSION_STORAGE_KEY } from './lib/appSession.js';
 
 const ROLES = {
   SYSTEM_ADMIN: 'system_admin',
@@ -419,25 +419,48 @@ function normalizePrayerRow(row, day) {
 }
 
 function normalizePassport(passport) {
-  if (!passport?.sections) return passport;
+  const source = passport && typeof passport === 'object' ? passport : {};
+  const sections = Array.isArray(source.sections) ? source.sections : [];
 
   return {
-    ...passport,
-    sections: passport.sections.map(section => ({
-      ...section,
-      pages: (section.pages || []).map(page => {
-        if (page.type !== 'prayer_tracking') return page;
-        const rowsByDay = new Map((page.prayerData || []).map(row => [row.day, row]));
-        return {
-          ...page,
-          prayerData: ALL_WEEK_DAYS.map(day => normalizePrayerRow(rowsByDay.get(day), day))
-        };
-      })
-    }))
+    ...source,
+    sections: sections.map(section => {
+      const sourceSection = section && typeof section === 'object' ? section : {};
+      return {
+        ...sourceSection,
+        pages: (Array.isArray(sourceSection.pages) ? sourceSection.pages : []).map(page => {
+          if (!page || typeof page !== 'object' || page.type !== 'prayer_tracking') return page;
+          const prayerData = Array.isArray(page.prayerData) ? page.prayerData : [];
+          const rowsByDay = new Map(prayerData
+            .filter(row => row && typeof row === 'object')
+            .map(row => [row.day, row]));
+          return {
+            ...page,
+            prayerData: ALL_WEEK_DAYS.map(day => normalizePrayerRow(rowsByDay.get(day), day))
+          };
+        })
+      };
+    })
   };
 }
 
 function mapStudentRow(row) {
+  if (row.parent_row_type === 'classmate_metric') {
+    return {
+      parentRowType: 'classmate_metric',
+      classId: row.class_id,
+      totalPoints: Number(row.total_points) || 0,
+      mosqueRate: Number(row.mosque_rate) || 0,
+      juzMemorized: Number(row.juz_memorized) || 0
+    };
+  }
+  if (row.parent_row_type === 'class_summary') {
+    return {
+      parentRowType: 'class_summary',
+      classId: row.class_id,
+      attendance: row.attendance || { present: 0, late: 0, excused: 0, absent: 0 }
+    };
+  }
   const attendanceRecords = { ...(row.attendance_records ?? {}) };
   ALL_WEEK_DAYS.forEach(day => {
     const date = currentWeekDate(day);
@@ -446,6 +469,10 @@ function mapStudentRow(row) {
     }
   });
   return {
+    parentRowType: row.parent_row_type || 'student',
+    isOwnChild: row.parent_row_type === 'child',
+    parentTotalPoints: row.parent_total_points == null ? null : Number(row.parent_total_points) || 0,
+    parentMosqueRate: row.parent_mosque_rate == null ? null : Number(row.parent_mosque_rate) || 0,
     id: row.id,
     name: row.name,
     classId: row.class_id,
@@ -1152,8 +1179,6 @@ function MySettingsModal({ settings, role, userId, navItems, classes, kids, assi
 // Parent role: shared helpers
 // ==========================================
 const PARENT_TABS = ['dashboard', 'passport', 'analytics'];
-// Set to true to show classmates' real names to parents in the class statistics.
-const SHOW_CLASSMATE_NAMES = false;
 const MAX_RUBRIC_PER_DAY = Object.values(RUBRIC_LIMITS).reduce((sum, value) => sum + value, 0);
 const ATTENDANCE_LABELS = {
   present: 'حاضر',
@@ -1337,7 +1362,7 @@ function mergeParentPrayerEdits(storedPassport, editedPassport) {
 // ==========================================
 // Component: ParentHomeView (alerts + children summary)
 // ==========================================
-function ParentHomeView({ kids, allStudents, classes, activeCenterDays, currentUser, onOpenPassport }) {
+function ParentHomeView({ kids, allStudents, classes, activeCenterDays, currentUser, onOpenPassport, announcements = [] }) {
   const today = getTodayArabicDay();
   const { termStartDate } = useTerm();
   const settings = useUserSettings();
@@ -1355,10 +1380,20 @@ function ParentHomeView({ kids, allStudents, classes, activeCenterDays, currentU
   const cards = useMemo(() => orderedKids.map(kid => {
     const klass = classes.find(item => String(item.id) === String(kid.classId));
     const classmates = allStudents.filter(student => (
-      String(student.classId) === String(kid.classId) && student.status === 'approved'
+      String(student.classId) === String(kid.classId)
+      && (student.parentRowType === 'classmate_metric'
+        || (student.parentRowType !== 'class_summary' && student.status === 'approved'))
     ));
     const ranked = classmates
-      .map(student => ({ id: student.id, ...computeStudentStats(student, activeCenterDays, termStartDate) }))
+      .map(student => student.parentRowType === 'classmate_metric'
+        ? { totalPoints: student.totalPoints, mosqueRate: student.mosqueRate }
+        : {
+            id: student.id,
+            ...computeStudentStats(student, activeCenterDays, termStartDate),
+            ...(student.parentRowType === 'child'
+              ? { totalPoints: student.parentTotalPoints, mosqueRate: student.parentMosqueRate }
+              : {})
+          })
       .sort((a, b) => (b.totalPoints - a.totalPoints) || (b.mosqueRate - a.mosqueRate));
     const stats = ranked.find(item => item.id === kid.id) || { id: kid.id, ...computeStudentStats(kid, activeCenterDays, termStartDate) };
     const classAverage = ranked.length
@@ -1383,6 +1418,28 @@ function ParentHomeView({ kids, allStudents, classes, activeCenterDays, currentU
           هنا تجد تنبيهات الحضور والنقاط لأبنائك، ويمكنك تسجيل صلواتهم من جواز السفر.
         </p>
       </div>
+
+      {announcements.length > 0 && (
+        <section aria-labelledby="parent-announcements-heading" className="rounded-3xl border border-amber-200 bg-amber-50/70 p-4 md:p-6">
+          <div className="flex items-center gap-2">
+            <Bell className="h-5 w-5 text-amber-700" />
+            <h3 id="parent-announcements-heading" className="font-black text-amber-950">تعاميم الإدارة</h3>
+          </div>
+          <div className="mt-3 space-y-3">
+            {announcements.map(item => (
+              <article key={item.id} className="rounded-2xl border border-amber-200 bg-white p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="font-black text-slate-900">{item.title}</h4>
+                  <span className="shrink-0 text-xs font-bold text-amber-700">
+                    {item.priority === 'urgent' ? 'عاجل' : item.priority === 'important' ? 'هام' : 'عادي'}
+                  </span>
+                </div>
+                <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-600">{item.content}</p>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
 
       {cards.length === 0 && (
         <div className="rounded-3xl border border-slate-200 bg-white p-6 md:p-10 text-center text-slate-500">
@@ -1466,16 +1523,29 @@ function ParentClassStatsView({ kids, allStudents, classes, activeCenterDays }) 
     const classIds = [...new Set(kids.map(kid => String(kid.classId)))];
     return classIds.map(classId => {
       const klass = classes.find(item => String(item.id) === classId);
-      const students = allStudents.filter(student => String(student.classId) === classId && student.status === 'approved');
+      const students = allStudents.filter(student => (
+        String(student.classId) === classId
+        && (student.parentRowType === 'classmate_metric'
+          || (student.parentRowType !== 'class_summary' && student.status === 'approved'))
+      ));
       const ranked = students
-        .map(student => ({ student, ...computeStudentStats(student, activeCenterDays, termStartDate) }))
-        .sort((a, b) => (b.totalPoints - a.totalPoints) || (b.mosqueRate - a.mosqueRate) || (b.student.juzMemorized - a.student.juzMemorized));
+        .map(student => student.parentRowType === 'classmate_metric'
+          ? { student, totalPoints: student.totalPoints, mosqueRate: student.mosqueRate }
+          : {
+              student,
+              ...computeStudentStats(student, activeCenterDays, termStartDate),
+              ...(student.parentRowType === 'child'
+                ? { totalPoints: student.parentTotalPoints, mosqueRate: student.parentMosqueRate }
+                : {})
+            })
+        .sort((a, b) => (b.totalPoints - a.totalPoints)
+          || (b.mosqueRate - a.mosqueRate)
+          || (b.student.juzMemorized - a.student.juzMemorized));
       const count = ranked.length;
-      const attendance = { present: 0, late: 0, excused: 0, absent: 0 };
-      students.forEach(student => {
-        const status = attendanceFor(student, today);
-        if (status in attendance) attendance[status] += 1;
-      });
+      const summary = allStudents.find(student => (
+        student.parentRowType === 'class_summary' && String(student.classId) === classId
+      ));
+      const attendance = summary?.attendance || { present: 0, late: 0, excused: 0, absent: 0 };
       return {
         classId,
         klass,
@@ -1551,12 +1621,12 @@ function ParentClassStatsView({ kids, allStudents, classes, activeCenterDays }) 
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {card.ranked.map((item, index) => {
-                  const isMine = kidIds.has(String(item.student.id));
+                  const isMine = Boolean(item.student.id) && kidIds.has(String(item.student.id));
                   return (
-                    <tr key={item.student.id} className={isMine ? 'bg-amber-50 font-black text-emerald-950' : 'text-slate-700'}>
+                    <tr key={`${card.classId}-${index}`} className={isMine ? 'bg-amber-50 font-black text-emerald-950' : 'text-slate-700'}>
                       <td className="px-3 py-3 font-mono">{index + 1}</td>
                       <td className="px-3 py-3 text-right">
-                        {isMine || SHOW_CLASSMATE_NAMES ? item.student.name : `طالب ${index + 1}`}
+                        {isMine ? item.student.name : `طالب ${index + 1}`}
                         {isMine && <span className="mr-2 rounded-md bg-amber-200 px-1.5 py-0.5 text-[10px]">ابنك</span>}
                       </td>
                       <td className="px-3 py-3 font-mono">{item.totalPoints}</td>
@@ -1903,7 +1973,12 @@ function scopeStudentForRole(
   if (isGeneralSupervisor) return student;
   if (currentUser?.role === ROLES.PARENT) {
     const ownIds = (currentUser.studentIds || []).map(String);
-    return ownIds.includes(String(student.id)) && student.status === 'approved' ? { ...student } : null;
+    return student.parentRowType === 'child'
+      && student.isOwnChild === true
+      && ownIds.includes(String(student.id))
+      && student.status === 'approved'
+      ? { ...student }
+      : null;
   }
   if (String(student.classId) !== String(currentUser?.assignedClassId)) return null;
   if (!['approved', 'pending_approval'].includes(student.status)) return null;
@@ -1971,18 +2046,7 @@ function createInitialPassport(sectionCount = 3) {
           {
             pageNumber: 1,
             type: 'prayer_tracking',
-            prayerData: ALL_WEEK_DAYS.map((day) => ({
-              day,
-              fajr: 1,
-              dhuhr: 1,
-              asr: 2,
-              maghrib: 1,
-              isha: 1,
-              sunnah: true,
-              adhkar: true,
-              salawat: day === 'الجمعة' || day === 'الأربعاء',
-              guardianSignature: true
-            }))
+            prayerData: ALL_WEEK_DAYS.map(day => normalizePrayerRow(null, day))
           },
           {
             pageNumber: 2,
@@ -2005,18 +2069,7 @@ function createInitialPassport(sectionCount = 3) {
           {
             pageNumber: 4,
             type: 'prayer_tracking',
-            prayerData: ALL_WEEK_DAYS.map((day) => ({
-              day,
-              fajr: 1,
-              dhuhr: 2,
-              asr: 1,
-              maghrib: 1,
-              isha: 2,
-              sunnah: true,
-              adhkar: false,
-              salawat: false,
-              guardianSignature: true
-            }))
+            prayerData: ALL_WEEK_DAYS.map(day => normalizePrayerRow(null, day))
           },
           {
             pageNumber: 5,
@@ -2039,18 +2092,7 @@ function createInitialPassport(sectionCount = 3) {
           {
             pageNumber: 7,
             type: 'prayer_tracking',
-            prayerData: ALL_WEEK_DAYS.map((day) => ({
-              day,
-              fajr: 2,
-              dhuhr: 2,
-              asr: 2,
-              maghrib: 1,
-              isha: 1,
-              sunnah: false,
-              adhkar: true,
-              salawat: false,
-              guardianSignature: false
-            }))
+            prayerData: ALL_WEEK_DAYS.map(day => normalizePrayerRow(null, day))
           },
           {
             pageNumber: 8,
@@ -3378,7 +3420,15 @@ function StudentPassportView({
   };
 
   const eligibleStudents = useMemo(() => {
-    const visibleStudents = students.filter(s => ['approved', 'pending_approval'].includes(s.status));
+    const ownStudentIds = new Set((currentUser?.studentIds || []).map(String));
+    const visibleStudents = students.filter(s => (
+      ['approved', 'pending_approval'].includes(s.status)
+      && (!isParent || (
+        s.parentRowType === 'child'
+        && s.isOwnChild === true
+        && ownStudentIds.has(String(s.id))
+      ))
+    ));
     if (selectedClassIds.includes('all')) {
       return isGeneralSupervisor || isParent
         ? visibleStudents
@@ -3389,7 +3439,7 @@ function StudentPassportView({
 
   const activeStudent = useMemo(() => {
     const approvedStudents = eligibleStudents.filter(s => s.status === 'approved' && s.passport);
-    const found = approvedStudents.find(s => s.id === activeStudentId);
+    const found = approvedStudents.find(s => String(s.id) === String(activeStudentId));
     return found || approvedStudents[0] || null;
   }, [eligibleStudents, activeStudentId]);
 
@@ -5364,6 +5414,7 @@ export default function App() {
   const [parentNotifications, setParentNotifications] = useState([]);
   const [parentUnread, setParentUnread] = useState(0);
   const auditTimersRef = useRef({});
+  const scheduleAlertTimersRef = useRef({});
   const [welcomeDua, setWelcomeDua] = useState(() => {
     try {
       return window.localStorage.getItem('rehan_welcome_dua') || DEFAULT_WELCOME_DUA;
@@ -5415,6 +5466,12 @@ export default function App() {
   // Management-level access (every section and student): system admin, center manager, general supervisor.
   const isGeneralSupervisor = isManagementRole(effectiveRole);
   const isParent = effectiveRole === ROLES.PARENT;
+  useEffect(() => () => {
+    Object.values(auditTimersRef.current).forEach(timer => window.clearTimeout(timer));
+    auditTimersRef.current = {};
+    Object.values(scheduleAlertTimersRef.current).forEach(timer => window.clearTimeout(timer));
+    scheduleAlertTimersRef.current = {};
+  }, [realUser?.id]);
   // Money is visible to the two finance roles only.
   const canViewPayments = canRoleViewPayments(effectiveRole);
   const canViewAudit = [ROLES.SYSTEM_ADMIN, ROLES.CENTER_MANAGER].includes(effectiveRole);
@@ -5567,13 +5624,19 @@ export default function App() {
 
   // ----- Section schedule reminders -----
   const dismissScheduleAlert = (alertId) => {
+    window.clearTimeout(scheduleAlertTimersRef.current[alertId]);
+    delete scheduleAlertTimersRef.current[alertId];
     setScheduleAlerts(previous => previous.filter(item => item.id !== alertId));
   };
 
   const handleScheduleAlert = (event) => {
     const settings = userSettingsRef.current;
     setScheduleAlerts(previous => [...previous.filter(item => item.id !== event.id), event].slice(-4));
-    window.setTimeout(() => dismissScheduleAlert(event.id), 30000);
+    window.clearTimeout(scheduleAlertTimersRef.current[event.id]);
+    scheduleAlertTimersRef.current[event.id] = window.setTimeout(() => {
+      delete scheduleAlertTimersRef.current[event.id];
+      dismissScheduleAlert(event.id);
+    }, 30000);
     if (settings.soundEnabled && !event.silent) playChime();
     if (settings.browserNotifications) {
       showSystemNotification(`${event.className}: ${event.title}`, {
@@ -5857,9 +5920,11 @@ export default function App() {
     }
   };
 
-  const loadParentNotifications = async () => {
+  const loadParentNotifications = async (isActive = () => true) => {
+    if (!isActive()) return;
     if (realRole !== ROLES.PARENT || !realUser?.id) return;
     const { data, error } = await supabase.rpc('list_parent_notifications', { p_user_id: realUser.id, p_limit: 50 });
+    if (!isActive()) return;
     const result = Array.isArray(data) ? data[0] : data;
     if (error || !result?.success) { if (error) console.error('Failed to load notifications:', error); return; }
     setParentNotifications(result.rows || []);
@@ -5897,6 +5962,7 @@ export default function App() {
       try {
         const restored = await restoreSession();
         if (!active) return;
+        if (restored.status === 'stale') return;
         if (restored.user) {
           setCurrentUser(restored.user);
           setLocalSession(restored.user);
@@ -5913,6 +5979,52 @@ export default function App() {
       }
     })();
     return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const clearWorkspace = () => {
+      setCurrentUser(null);
+      setLocalSession(null);
+      setPreviewConfig(null);
+      setClasses([]);
+      setSupervisors([]);
+      setStudents([]);
+      setShifts([]);
+      setAnnouncements([]);
+      setClassSchedules([]);
+      setPrayerTimes([]);
+      setParents([]);
+      setTrashItems([]);
+      setScheduleAlerts([]);
+      setParentNotifications([]);
+      setParentUnread(0);
+      setActiveStudentId(null);
+    };
+    const syncStoredSession = async () => {
+      try {
+        const restored = await restoreSession();
+        if (!active || restored.status === 'stale') return;
+        if (restored.user) {
+          setAuthError('');
+          setLocalSession(restored.user);
+          setCurrentUser(restored.user);
+        } else {
+          clearWorkspace();
+          setAuthError(restored.message || 'تم تسجيل الخروج من جلسة أخرى.');
+        }
+      } catch (error) {
+        console.error('Failed to sync session from another tab:', error);
+      }
+    };
+    const onStorage = (event) => {
+      if (event.key === SESSION_STORAGE_KEY || event.key === null) void syncStoredSession();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      active = false;
+      window.removeEventListener('storage', onStorage);
+    };
   }, []);
 
   const handleLogin = async (identifier, password) => {
@@ -6085,7 +6197,10 @@ export default function App() {
       setCurrentUser(loadedUser);
       const initialStudent = localSession.role === ROLES.PARENT
         ? formattedStudents.find(student => (
-            (localSession.studentIds || []).map(String).includes(String(student.id)) && student.status === 'approved'
+            student.parentRowType === 'child'
+            && student.isOwnChild === true
+            && (localSession.studentIds || []).map(String).includes(String(student.id))
+            && student.status === 'approved'
           ))
         : formattedStudents[0];
       if (initialStudent) {
@@ -6115,16 +6230,19 @@ export default function App() {
     if (!localSession?.id || isLoading) return undefined;
     const session = localSession;
     const timers = {};
+    let active = true;
     let knownAnnouncementIds = new Set((announcements || []).map(item => String(item.id)));
     const refetch = {
       students: async () => {
         const rows = await fetchStudentsFor(session);
+        if (!active) return;
         setStudents(rows.map(mapStudentRow).map(student => (
           canRoleViewPayments(session.role) ? student : { ...student, tuitionPaid: null, tuitionAmount: null }
         )));
       },
       announcements: async () => {
         const next = await fetchAnnouncementsFor(session);
+        if (!active) return;
         setAnnouncements(next);
         if (session.role !== ROLES.PARENT) {
           const popup = next.find(item => (
@@ -6141,6 +6259,7 @@ export default function App() {
         const { data, error } = await supabase.from('center_settings')
           .select('active_days, term_start_date, welcome_dua').eq('id', 'default').maybeSingle();
         if (error) throw error;
+        if (!active) return;
         const days = normalizeCenterDays(data?.active_days);
         if (days) setActiveCenterDays(prev => (prev.join('|') === days.join('|') ? prev : days));
         setTermStartDate(data?.term_start_date || null);
@@ -6150,6 +6269,7 @@ export default function App() {
     const schedule = (key) => {
       window.clearTimeout(timers[key]);
       timers[key] = window.setTimeout(async () => {
+        if (!active) return;
         const el = document.activeElement; // never replace the list while someone is typing a score
         if (key === 'students' && el && ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) { schedule(key); return; }
         try { await refetch[key](); } catch (error) { console.error(`Realtime refresh failed (${key}):`, error); }
@@ -6167,6 +6287,7 @@ export default function App() {
     const onVisible = () => { if (document.visibilityState === 'visible') refreshAll(); };
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      active = false;
       Object.values(timers).forEach(timer => window.clearTimeout(timer));
       window.clearInterval(poll);
       document.removeEventListener('visibilitychange', onVisible);
@@ -6212,11 +6333,17 @@ export default function App() {
       setParentUnread(0);
       return undefined;
     }
-    loadParentNotifications();
-    const timer = window.setInterval(loadParentNotifications, 30000);
-    const onVisible = () => { if (document.visibilityState === 'visible') loadParentNotifications(); };
+    let active = true;
+    const load = () => loadParentNotifications(() => active);
+    load();
+    const timer = window.setInterval(load, 30000);
+    const onVisible = () => { if (document.visibilityState === 'visible') load(); };
     document.addEventListener('visibilitychange', onVisible);
-    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [realUser?.id, realRole]);
 
   const pendingStudents = useMemo(() => {
@@ -6295,25 +6422,36 @@ export default function App() {
     if (guardPreview()) return;
     try {
       const before = students.find(s => s.id === updatedStudent.id);
+      const studentUpdate = {
+        name: updatedStudent.name,
+        juz_memorized: Number(updatedStudent.juzMemorized) || 0,
+        guardian_phone: updatedStudent.guardianPhone
+      };
+      if (isGeneralSupervisor) studentUpdate.class_id = updatedStudent.classId;
       const { error } = await supabase
         .from('students')
-        .update({
-          name: updatedStudent.name,
-          class_id: updatedStudent.classId,
-          juz_memorized: Number(updatedStudent.juzMemorized) || 0,
-          guardian_phone: updatedStudent.guardianPhone
-        })
+        .update(studentUpdate)
         .eq('id', updatedStudent.id);
       if (error) throw error;
 
       setStudents(prev => prev.map(s => (
         s.id === updatedStudent.id
-          ? { ...s, ...updatedStudent, juzMemorized: Number(updatedStudent.juzMemorized) || 0 }
+          ? {
+              ...s,
+              ...updatedStudent,
+              classId: isGeneralSupervisor ? updatedStudent.classId : s.classId,
+              juzMemorized: Number(updatedStudent.juzMemorized) || 0
+            }
           : s
       )));
       logAudit('UPDATE', 'student', updatedStudent.id, `تعديل بيانات الطالب «${updatedStudent.name}»`,
         before ? { name: before.name, classId: before.classId, juzMemorized: before.juzMemorized, guardianPhone: before.guardianPhone } : null,
-        { name: updatedStudent.name, classId: updatedStudent.classId, juzMemorized: updatedStudent.juzMemorized, guardianPhone: updatedStudent.guardianPhone });
+        {
+          name: updatedStudent.name,
+          classId: isGeneralSupervisor ? updatedStudent.classId : before?.classId,
+          juzMemorized: updatedStudent.juzMemorized,
+          guardianPhone: updatedStudent.guardianPhone
+        });
     } catch (error) {
       reportActionError('تعذر تعديل بيانات الطالب:', error);
       return;
@@ -6669,14 +6807,17 @@ export default function App() {
 
   const handleUpdatePassport = async (studentId, newPassport) => {
     if (guardPreview()) return;
-    const targetStudent = students.find(st => st.id === studentId);
-    const isOwnChild = isParent && (currentUser?.studentIds || []).map(String).includes(String(studentId));
+    const targetStudent = students.find(st => String(st.id) === String(studentId));
+    const isOwnChild = isParent
+      && targetStudent?.parentRowType === 'child'
+      && targetStudent.isOwnChild === true
+      && (currentUser?.studentIds || []).map(String).includes(String(studentId));
     const canUpdate = targetStudent
       && targetStudent.status === 'approved'
       && (
-        isGeneralSupervisor
-        || isOwnChild
-        || (!isParent && String(targetStudent.classId) === String(currentUser?.assignedClassId))
+        isParent
+          ? isOwnChild
+          : isGeneralSupervisor || String(targetStudent.classId) === String(currentUser?.assignedClassId)
       );
     if (!canUpdate) return;
     const passportToSave = JSON.parse(JSON.stringify(
@@ -6685,36 +6826,17 @@ export default function App() {
 
     const anchor = getTermAnchor(termStartDate);
     const todayISO = toISODate();
-    const todayWeek = weekIndexOf(new Date(), anchor);
     const flagChanges = []; // "مقصر" toggled on/off for a day that has already started
 
-    (passportToSave.sections || []).forEach((section, sectionIndex) => {
-      const oldPages = targetStudent.passport?.sections?.[sectionIndex]?.pages || [];
-      let rubricOrdinal = 0;
-      (section.pages || []).forEach((page, pageIndex) => {
-        const oldPage = oldPages[pageIndex];
-        // parent's prayer entries -> that day's "الصلاة" score on the supervisor sheet (manual supervisor score wins)
-        if (isOwnChild && page.type === 'prayer_tracking') {
-          const oldRows = new Map((oldPage?.prayerData || []).map(row => [row.day, row]));
-          (page.prayerData || []).forEach(row => {
-            const before = oldRows.get(row.day);
-            if (before && !PRAYERS_LIST.some(p => before[p.key] !== row[p.key])) return;
-            if (!activeCenterDays.includes(row.day)) return;
-            const date = sheetDate(anchor, prayerPageWeek(sectionIndex, todayWeek), row.day);
-            if (date > todayISO) return; // future dates are kept but never synced or counted
-            const target = locateRubricPage(passportToSave, anchor, date);
-            if (!target) return;
-            const record = getOrCreateRubricRecord(target.page, target.day);
-            if (record.prayerManual) return;
-            record.prayerFollowup = clampRubricValue('prayerFollowup', prayerScoreFromRow(row));
-            record.prayerAuto = false;
-            record.prayerFromParent = true;
-          });
-        }
-        if (page.type === 'supervisor_rubric') {
-          const week = sectionIndex * 2 + rubricOrdinal;
-          rubricOrdinal += 1;
-          if (!isOwnChild) {
+    if (!isOwnChild) {
+      (passportToSave.sections || []).forEach((section, sectionIndex) => {
+        const oldPages = targetStudent.passport?.sections?.[sectionIndex]?.pages || [];
+        let rubricOrdinal = 0;
+        (section.pages || []).forEach((page, pageIndex) => {
+          const oldPage = oldPages[pageIndex];
+          if (page.type === 'supervisor_rubric') {
+            const week = sectionIndex * 2 + rubricOrdinal;
+            rubricOrdinal += 1;
             (page.records || []).forEach(record => {
               const before = (oldPage?.records || []).find(item => item.day === record.day);
               if (Boolean(before?.negligent) === Boolean(record.negligent)) return;
@@ -6724,17 +6846,30 @@ export default function App() {
               }
             });
           }
-        }
+        });
       });
-    });
+    }
 
     try {
-      const { error } = await supabase
-        .from('students')
-        .update({ passport_data: passportToSave })
-        .eq('id', studentId);
+      const { error } = isOwnChild
+        ? await supabase.rpc('save_parent_student_prayers', {
+            p_student_id: studentId,
+            p_prayers: (passportToSave.sections || []).flatMap((section, sectionIndex) => (
+              (section.pages || []).flatMap((page, pageIndex) => (
+                page.type === 'prayer_tracking'
+                  ? [{ sectionIndex, pageIndex, prayerData: page.prayerData || [] }]
+                  : []
+              ))
+            ))
+          })
+        : await supabase
+            .from('students')
+            .update({ passport_data: passportToSave })
+            .eq('id', studentId);
       if (error) throw error;
-      setStudents(prev => prev.map(st => (st.id === studentId ? { ...st, passport: passportToSave } : st)));
+      setStudents(prev => prev.map(st => (
+        String(st.id) === String(studentId) ? { ...st, passport: passportToSave } : st
+      )));
       logAuditCoalesced(`passport:${studentId}`, 'UPDATE', 'passport', studentId,
         `${isOwnChild ? 'تسجيل ولي الأمر لصلوات' : 'تعديل جواز'} الطالب «${targetStudent.name}»`);
       for (const change of flagChanges) {
@@ -6882,17 +7017,34 @@ export default function App() {
     if (guardPreview()) return;
     const activeShift = shifts.find(sh => sh.id === shiftId);
     if (!activeShift) return;
+    if (!isGeneralSupervisor && (
+      !currentUser?.supervisorId
+      || String(activeShift.supervisorId) !== String(currentUser.supervisorId)
+      || activeShift.approved
+    )) return;
     const now = new Date();
     const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     const [sH, sM] = activeShift.startTime.split(':').map(Number);
     const duration = Math.max(0, (now.getHours() * 60 + now.getMinutes()) - (sH * 60 + sM));
 
     try {
-      const { error } = await supabase
+      const update = {
+        end_time: timeStr,
+        duration_minutes: duration,
+        ...(!isGeneralSupervisor ? { approved: false } : {})
+      };
+      let request = supabase
         .from('supervisor_shifts')
-        .update({ end_time: timeStr, duration_minutes: duration })
+        .update(update)
         .eq('id', shiftId);
+      if (!isGeneralSupervisor) {
+        request = request
+          .eq('supervisor_id', currentUser.supervisorId)
+          .eq('approved', false);
+      }
+      const { data, error } = await request.select('id').maybeSingle();
       if (error) throw error;
+      if (!data) throw new Error('لم يتم العثور على سجل دوام غير معتمد تابع لحسابك.');
       setShifts(prev => prev.map(sh => (
         sh.id === shiftId ? { ...sh, endTime: timeStr, durationMinutes: duration } : sh
       )));

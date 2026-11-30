@@ -75,6 +75,7 @@ export function clearSession() {
 //         'valid'   -> server confirmed; `user` carries the fresh role / class / children
 //         'invalid' -> server rejected it (expired, account disabled); local copy was cleared
 //         'offline' -> could not reach the server; `user` is the stored copy
+//         'stale'   -> another tab changed the stored session while validation was in flight
 export async function restoreSession() {
   const stored = readStoredSession();
   if (!stored) {
@@ -90,6 +91,12 @@ export async function restoreSession() {
   } catch (caught) {
     error = caught;
   }
+  const latestStored = readStoredSession();
+  if (!latestStored || latestStored.token !== stored.token) {
+    setSessionToken(latestStored?.token || null);
+    return { status: 'stale', user: null, message: '' };
+  }
+
   if (error) {
     console.error('Failed to validate stored session:', error);
     return { status: 'offline', user: stored, message: 'تعذر التحقق من الجلسة. تحقق من الاتصال.' };
