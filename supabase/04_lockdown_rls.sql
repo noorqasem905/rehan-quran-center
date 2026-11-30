@@ -365,6 +365,52 @@ CREATE TRIGGER supervisors_guard_columns_trg
   BEFORE UPDATE ON public.supervisors
   FOR EACH ROW EXECUTE FUNCTION public.supervisors_guard_columns();
 
+CREATE OR REPLACE FUNCTION public.set_supervisor_archived(p_supervisor_id UUID, p_is_deleted BOOLEAN)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_actor UUID := public.app_session_user();
+  v_target RECORD;
+BEGIN
+  IF v_actor IS NULL OR NOT public.app_is_management() THEN
+    RAISE EXCEPTION 'غير مصرح.' USING ERRCODE = '42501';
+  END IF;
+  IF p_is_deleted IS NULL THEN
+    RAISE EXCEPTION 'حالة الأرشفة غير صالحة.' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT role, role_title, user_id
+    INTO v_target
+    FROM public.supervisors
+    WHERE id = p_supervisor_id
+    FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'لم يتم العثور على المشرف.' USING ERRCODE = 'P0002';
+  END IF;
+  IF v_target.role IN ('general_supervisor', 'system_admin', 'center_manager', 'it_admin')
+     OR v_target.role_title = 'المشرف العام' THEN
+    RAISE EXCEPTION 'محظور: هذا حساب إداري محمي.' USING ERRCODE = '42501';
+  END IF;
+  IF p_is_deleted AND v_target.user_id = v_actor THEN
+    RAISE EXCEPTION 'لا يمكنك حذف حسابك أنت.' USING ERRCODE = '42501';
+  END IF;
+
+  UPDATE public.supervisors
+    SET is_deleted = p_is_deleted,
+        deleted_at = CASE WHEN p_is_deleted THEN now() ELSE NULL END
+    WHERE id = p_supervisor_id;
+
+  RETURN true;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.set_supervisor_archived(UUID, BOOLEAN) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.set_supervisor_archived(UUID, BOOLEAN) TO anon, authenticated;
+
 -- -----------------------------------------------------------------------------
 -- 6. تنظيف
 -- -----------------------------------------------------------------------------

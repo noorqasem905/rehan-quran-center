@@ -6372,10 +6372,10 @@ export default function App() {
         setStudents(prev => prev.filter(s => s.id !== item.id));
       } else if (type === 'supervisor') {
         const deletedAt = new Date().toISOString();
-        const { error } = await supabase
-          .from('supervisors')
-          .update({ is_deleted: true, deleted_at: deletedAt })
-          .eq('id', item.id);
+        const { error } = await supabase.rpc('set_supervisor_archived', {
+          p_supervisor_id: item.id,
+          p_is_deleted: true
+        });
         if (error) throw error;
         setSupervisors(prev => prev.filter(s => s.id !== item.id));
         setTrashItems(prev => [{
@@ -6426,14 +6426,12 @@ export default function App() {
         if (error) throw error;
         setStudents(prev => [mapStudentRow(data), ...prev]);
       } else if (entry.type === 'supervisor') {
-        const { data, error } = await supabase
-          .from('supervisors')
-          .update({ is_deleted: false, deleted_at: null })
-          .eq('id', entry.data.id)
-          .select()
-          .single();
+        const { error } = await supabase.rpc('set_supervisor_archived', {
+          p_supervisor_id: entry.data.id,
+          p_is_deleted: false
+        });
         if (error) throw error;
-        setSupervisors(prev => [mapSupervisorRow(data), ...prev]);
+        setSupervisors(prev => [...prev, { ...entry.data, isDeleted: false, deletedAt: null }]);
       } else if (entry.type === 'class') {
         const { data, error } = await supabase
           .from('classes')

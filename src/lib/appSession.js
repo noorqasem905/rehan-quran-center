@@ -109,14 +109,16 @@ export async function restoreSession() {
 // Signs out: the server session is deleted first (best effort, never blocks for long),
 // then the local copy is removed.
 export async function endSession() {
+  let timeoutId;
   try {
     await Promise.race([
       supabase.rpc('logout_app_session'),
-      new Promise(resolve => window.setTimeout(resolve, 4000))
+      new Promise(resolve => { timeoutId = window.setTimeout(resolve, 4000); })
     ]);
   } catch (error) {
     console.error('Failed to end server session:', error);
   } finally {
+    if (timeoutId !== undefined) window.clearTimeout(timeoutId);
     clearSession();
   }
 }
